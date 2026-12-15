@@ -12,7 +12,7 @@ if subprocess.check_output(['git', '-C', root, 'rev-parse', 'HEAD'], text=True).
 target = root/'pcsx2-qt/MCP'
 if target.exists():
     sys.exit('Expected a new integration directory')
-shutil.copytree(here, target/'pinned', ignore=shutil.ignore_patterns('test*','install.py','__pycache__'))
+shutil.copytree(here, target/'pinned', ignore=shutil.ignore_patterns('test*','fixtures','install.py','__pycache__'))
 for file in ('DebugServer.cpp','DebugServer.h'):
     shutil.copy(here.parent/file,target/file)
 shutil.copy(here/'Hooks.h',root/'pcsx2/MCPHooks.h')
