@@ -165,9 +165,15 @@ public:
       pendingReason = "ownership_collision";
       return true;
     }
-    if (it != targets.end() &&
-        (!it->second.condition || it->second.condition->Evaluate()))
-      pendingReason = "owned_breakpoint";
+    if (it != targets.end()) {
+      const auto& condition = it->second.condition;
+      u64 result = 1;
+      std::string why;
+      if (condition && !condition->debug->parseExpression(condition->expression, result, why))
+        pendingReason = "condition_error";
+      else if (result != 0)
+        pendingReason = "owned_breakpoint";
+    }
     return !pendingReason.isEmpty();
   }
 
@@ -316,6 +322,8 @@ public:
     if (cmd == "pause" && state == VMState::Running) {
       pendingReason = "manual_pause";
       settle();
+      if (VMManager::GetState() != VMState::Paused)
+        return error("pause not confirmed");
       return Object{{"ok", true}, {"pc", hex(r5900Debug.getPC())}};
     }
     if (!paused)
@@ -459,10 +467,10 @@ public:
         auto i = q.value("index").toInt(-1);
         if (i < 0 || i >= cpu->getRegisterCount(cat))
           return error("invalid register index");
-        const auto width = cat == 0 && i == 32 ? 32 : cpu->getRegisterSize(cat);
+        const auto width = cat == EECAT_GPR && i == 32 ? 32 : cpu->getRegisterSize(cat);
         if (!fitsRegister(q.value("value").toString().toStdString(), width))
           return error("invalid register hex value or width");
-        if (i == 0 && (cat == 0 || (name == "ee" && (cat == 4 || cat == 5))))
+        if (i == 0 && (cat == 0 || (name == "ee" && (cat == EECAT_VU0F || cat == EECAT_VU0I))))
           return error("constant register");
       }
     }
@@ -478,8 +486,13 @@ public:
       return error("invalid length");
     if (cmd == "write_memory" || cmd == "read_memory" || cmd == "disassemble" ||
         cmd == "read_string" || cmd == "is_valid_address") {
-      if (!address(q, "address"))
+      const auto addr = address(q, "address");
+      if (!addr)
         return error("invalid address");
+      q["address"] = hex(*addr); // Forward the same address validated above to the legacy parser.
+      if (cmd == "read_memory" &&
+          quint64(*addr) + q.value("length").toInt(256) > (quint64(1) << 32))
+        return error("memory read wraps");
     }
     if (cmd == "write_memory") {
       const auto bytes = q.value("data").toString().toStdString();

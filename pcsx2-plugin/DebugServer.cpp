@@ -433,7 +433,8 @@ namespace DebugServer
 			for (size_t i = 0; i + 1 < hexData.size(); i += 2)
 			{
 				u8 byte = (u8)strtoul(hexData.substr(i, 2).c_str(), nullptr, 16);
-				if (!debugWrite8(cpu, addr + written, byte)) return R"({"ok":false,"error":"partial or invalid write"})";
+				if (!debugWrite8(cpu, addr + written, byte))
+					return R"({"ok":false,"error":"write failed after )" + std::to_string(written) + R"( bytes"})";
 				written++;
 			}
 			j.startObject();
@@ -850,7 +851,8 @@ namespace DebugServer
 			{
 				bool valid = true;
 				u32 byte = debugRead8(cpu, addr + i, valid);
-				if (!valid || byte == 0) break;
+				if (!valid) return R"({"ok":false,"error":"unmapped string address"})";
+				if (byte == 0) break;
 				str += (char)byte;
 			}
 
