@@ -1,0 +1,630 @@
+{
+  "pcsx2_connect": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "debug_port": {
+          "type": "integer",
+          "default": 21512,
+          "description": "DebugServer port"
+        },
+        "pine_endpoint": {
+          "type": "string",
+          "description": "Absolute Unix socket path or tcp://host:port"
+        },
+        "pine_port": {
+          "type": "integer",
+          "default": 28011,
+          "description": "Pine IPC port"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "debug",
+            "pine"
+          ],
+          "default": "auto"
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_status": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_read_memory": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096,
+          "default": 256
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "hexdump",
+            "hex",
+            "u32_array",
+            "ascii"
+          ],
+          "default": "hexdump"
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_write_memory": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "description": "Hex data e.g. \"0102030405\""
+        }
+      },
+      "required": [
+        "address",
+        "data"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_read_string": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096,
+          "default": 256
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_read_registers": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 6,
+          "default": -1,
+          "description": "-1 for all, 0=GPR, 1=CP0, 2=FPR, 3=FCR, 4=VU0F, 5=VU0I, 6=GSPRIV"
+        },
+        "cpu": {
+          "type": "string",
+          "enum": [
+            "ee",
+            "iop"
+          ],
+          "default": "ee"
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_write_register": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "integer",
+          "default": 0,
+          "description": "0=GPR, 1=CP0, 2=FPR, etc."
+        },
+        "index": {
+          "type": "integer",
+          "description": "Register index within category"
+        },
+        "value": {
+          "type": "string",
+          "description": "Hex value (up to 128-bit)"
+        },
+        "cpu": {
+          "type": "string",
+          "enum": [
+            "ee",
+            "iop"
+          ],
+          "default": "ee"
+        }
+      },
+      "required": [
+        "index",
+        "value"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_disassemble": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 20
+        },
+        "cpu": {
+          "type": "string",
+          "enum": [
+            "ee",
+            "iop"
+          ],
+          "default": "ee"
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_evaluate": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "expression": {
+          "type": "string",
+          "description": "Expression to evaluate"
+        },
+        "cpu": {
+          "type": "string",
+          "enum": [
+            "ee",
+            "iop"
+          ],
+          "default": "ee"
+        }
+      },
+      "required": [
+        "expression"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_set_breakpoint": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "condition": {
+          "type": "string",
+          "description": "Break only when expression is true, e.g. \"v0 == 0x42\""
+        },
+        "description": {
+          "type": "string"
+        },
+        "temporary": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_remove_breakpoint": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "address",
+        "owner"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_list_breakpoints": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_set_watchpoint": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string",
+          "description": "End address (default: address+4)"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "readwrite",
+            "onchange"
+          ],
+          "default": "write"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "break",
+            "log",
+            "both"
+          ],
+          "default": "break"
+        },
+        "condition": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_remove_watchpoint": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_list_watchpoints": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_step": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 1
+        },
+        "show_registers": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_step_over": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_continue": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_pause": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_get_stop_event": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_snapshot": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "ranges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "length": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4096
+              }
+            },
+            "required": [
+              "address",
+              "length"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "ranges"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_get_threads": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "cpu": {
+          "type": "string",
+          "enum": [
+            "ee",
+            "iop"
+          ],
+          "default": "ee"
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_get_modules": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_get_backtrace": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "cpu": {
+          "type": "string",
+          "enum": [
+            "ee",
+            "iop"
+          ],
+          "default": "ee"
+        },
+        "max_frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128,
+          "default": 32
+        }
+      },
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_game_info": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_save_state": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9
+        }
+      },
+      "required": [
+        "slot"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_load_state": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9
+        }
+      },
+      "required": [
+        "slot"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_find_pattern": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string",
+          "default": "0x00100000"
+        },
+        "end": {
+          "type": "string",
+          "default": "0x02000000"
+        },
+        "max_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096,
+          "default": 20
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_memory_diff": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536,
+          "default": 256
+        },
+        "name": {
+          "type": "string",
+          "default": "default"
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "pcsx2_clear_all_breakpoints": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "ps2recomp_lookup_function": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false,
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  },
+  "ps2recomp_list_overrides": {
+    "input": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "output": null
+  }
+}
