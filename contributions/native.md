@@ -1,30 +1,15 @@
-# Experimental R5900 debugger for PCSX2 v2.9.152
+# Draft PR 3 — Native debugger correctness and macOS ARM64
 
-Stack this contribution on the transport reliability changes. The pinned integration services guest requests in the outer CPU loop, keeps its EE execution targets separate from GUI breakpoint rows, and adds pcsx2_get_stop_event and pcsx2_snapshot. Step targets use MIPSAnalyst branch metadata. The latest stop record includes the observed PC and EE registers. The adapter retains the PS2Recomp tools and existing disassembly command.
+**Review base:** PR 2 (request/reply reliability). The pinned installer integrates with PCSX2 v2.9.152 at `da6bae1050843d47ef1a8c00a1708f0cfb9a0ff5`. It services guest requests in the outer Qt CPU loop. It samples full EE registers, supports paused RAM snapshots and reports the latest native stop. The interpreter checks distinct private targets and computes step destinations from PCSX2's MIPS branch metadata.
 
-## Reproduce the offline checks
+## Changes for review
 
-Use a fresh PCSX2 checkout at da6bae1050843d47ef1a8c00a1708f0cfb9a0ff5. From the MCP repository run the following with SRC set to that checkout, OUT set to a new build directory and DEPS set to the prepared ARM64 dependency prefix.
+- Return private owner UUIDs through MCP, validate successful mutation replies while their dispatch outcome is known, and require the exact address/UUID pair for removal. Use the pinned lookup that includes disabled GUI rows. Inventory labels distinguish GUI and connection-private rows. A scoped clear returns the rows actually removed; a temporary hit records its cleanup disposition.
+- Expose native lifecycle, session, generation, epoch, active operation and PC validity. A sampled fresh PC requires a paused outer CPU boundary. Transport or native errors propagate to the caller.
+- Add packaged no-VM checks, synthetic fault and stdio tests, and an independently reproducible disposable guest procedure. Maintain the existing disassembly and both PS2Recomp tools.
 
-```sh
-python3 pcsx2-plugin/pinned/install.py "$SRC"
-cmake -S "$SRC" -B "$OUT" -G Ninja -DCMAKE_BUILD_TYPE=Devel -DCMAKE_OSX_ARCHITECTURES=arm64 \
-  -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \
-  -DCMAKE_PREFIX_PATH="$DEPS;/opt/homebrew/opt/qt;/opt/homebrew" \
-  -DUSE_LINKED_FFMPEG=ON -DENABLE_TESTS=OFF -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DSKIP_POSTPROCESS_BUNDLE=ON
-cmake --build "$OUT" --target pcsx2-qt
-APP="$OUT/pcsx2-qt/PCSX2-MCP-Experimental.app"
-codesign --force --sign - --timestamp=none --entitlements "$SRC/pcsx2/Resources/PCSX2.entitlements" "$APP"
-codesign --verify --deep --strict "$APP"
-export PCSX2_MCP_TEST_BIN="$APP/Contents/MacOS/PCSX2-MCP-Experimental"
-TEST_DIR="$(mktemp -d)"
-for src in pcsx2-plugin/pinned/test-*.cpp; do
-  c++ -std=c++20 "$src" -o "$TEST_DIR/unit" && "$TEST_DIR/unit" || exit 1
-done
-cd pcsx2-mcp-server
-npm ci && npm run build && node --test test
-```
+## Reproduce and review evidence
 
-The ARM64 Devel bundle linked and passed strict ad hoc signature verification. Three C++ test programs passed. Node 22.16 passed 13 tests including the packaged no-VM diagnostic and PS2Recomp regression. Windows and Linux execution remain unverified. The pinned integration supports EE interpreter execution targets. Private watchpoint creation and deletion remain unsupported. Stop history retains the latest event. A blocked host wait can defer timeout handling.
+Follow the [build and test commands](../docs/macos-arm64.md). The [acceptance record](../docs/macos-acceptance.md) distinguishes compilation, synthetic transports and the packaged diagnostic. The [live protocol](../docs/disposable-validation.md) remains pending. Private watchpoints, recompiler control and hard wall-clock cancellation are outside the pinned implementation. Stop history retains the most recent event.
 
-Before release, validate mapped guest reads, taken and untaken branches, manual interruption, GUI collision and cleanup, actual stop PCs and snapshot consistency in a disposable VM. Guest validation remains pending.
+Keep this PR in draft until the disposable guest checks pass. Preserve upstream authorship, the root GPLv3 license and existing notices. The README describes the linked plugin as GPL and the adapter as MIT, while plugin files carry MIT SPDX headers. Ask the maintainer to clarify per-file licensing before distributing a binary. This contribution contains source and a public synthetic fixture generator.

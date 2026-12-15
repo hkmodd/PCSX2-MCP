@@ -67,7 +67,7 @@ test('stdio MCP transports native owners, exact cleanup and status errors', asyn
     const third = await add();
     await connect();
     assert.ok((await call('pcsx2_remove_breakpoint',third)).isError);
-    assert.match(await text('pcsx2_list_breakpoints'),/1 breakpoint\(s\).*\ng?.*gui/s);
+    assert.equal(await text('pcsx2_list_breakpoints'),'1 breakpoint(s):\n0x00001000 ❌ gui');
     statusError = true;
     const failure = await call('pcsx2_status');
     assert.ok(failure.isError); assert.match(failure.content[0].text,/VM changed/);

@@ -39,7 +39,11 @@
 
 ---
 
-## Quick Start (3 steps)
+## macOS Apple Silicon and Linux PINE
+
+Stock PCSX2 accepts PINE connections over a local Unix socket. The experimental ARM64 Devel integration adds a loopback DebugServer on one pinned PCSX2 revision. The operator guide covers both connection modes, an isolated build, Codex stdio setup, private breakpoint ownership and the limits of the packaged diagnostic. Real guest validation is pending. [macOS setup and operator guide](docs/macos-arm64.md) · [Disposable validation plan](docs/disposable-validation.md)
+
+## Windows release quick start (3 steps)
 
 ### 1. Download
 

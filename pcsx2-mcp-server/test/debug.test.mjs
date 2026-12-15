@@ -101,3 +101,15 @@ test('malformed owner after add is ambiguous and never replayed', async t => {
   assert.equal(c.isConnected(),false);
   assert.equal(adds,1);
 });
+
+for (const failure of ['timeout','disconnect']) test('pending status '+failure+' yields no cached PC', async t => {
+  let calls = 0;
+  const c = await fixture(t,(s,cmd) => {
+    if (++calls === 1) return respond(s,cmd,{ok:true,data:status('paused')});
+    if (failure === 'disconnect') s.end();
+  },200);
+  assert.equal((await c.getStatus()).pc,address);
+  await assert.rejects(c.getStatus(),failure === 'timeout' ? /Response timeout/ : /Peer closed/);
+  assert.equal(c.isConnected(),false);
+  assert.equal(calls,2);
+});
