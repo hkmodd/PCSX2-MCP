@@ -33,7 +33,7 @@
 | `pcsx2_snapshot` | D/Q, EE main RAM | JSON session/generation/epoch, PC, cycles, GPR/CP0/FPR/FCR, HI/LO and memory [{address,hex}] | Read | OFFLINE PASS F/K for transport/no-VM rejection. Actual atomic capture COMPILES ONLY. Max 16 ranges of 4096 bytes each. | LIVE PASS — two identical captures, independent memory and fixture checks. |
 | `pcsx2_get_threads` | D/Q, EE or IOP with BIOS thread structures | Count and rows with TID, PC, numeric status/wait or empty message | Read | OFFLINE PASS F for both routes. Confirm actual running thread with debugger. | LIVE PASS — IOP running row PC matches IOP PC. EE returned empty. Full inventory UNTESTED. |
 | `pcsx2_get_modules` | D/Q, IOP | Count and name/version rows | Read | OFFLINE PASS F for IOP dispatch and output. EE module enumeration unavailable in pin. | UNTESTED for inventory accuracy — 24 named/versioned IOP rows returned. |
-| `pcsx2_get_backtrace` | D/Q, EE or IOP | Current PC/SP, optional symbol entry, partial reason and optional unverified link hint | Read | OFFLINE PASS for the [partial-trace follow-up](backtrace-validation.md). Live retest pending. | FAIL — EE and IOP render an unaligned sentinel PC as an instruction. |
+| `pcsx2_get_backtrace` | D/Q, EE or IOP | Current PC/SP, optional symbol entry, partial reason and optional unverified link hint | Read | OFFLINE PASS for the [partial-trace follow-up](backtrace-validation.md). LIVE PASS at [Gate B entry](gate-b-live.md) for corrected EE/IOP current-frame and partial status. Deeper unwind unverified. | FAIL — EE and IOP render an unaligned sentinel PC as an instruction. |
 | `pcsx2_game_info` | P/V | Title, ID, UUID, game version, PCSX2 version, state | Multiple reads | OFFLINE PASS F. Metadata assembled across six requests, no atomic identity guarantee. | LIVE PASS — ELF ID/CRC, emulator version and paused state corroborated. |
 | `pcsx2_save_state` | P/V/S | Slot and queued-save acknowledgement | Writes a host save file asynchronously | OFFLINE PASS F for wire slot and ACK wording. Completed file UNTESTED. | UNTESTED — outside read-only gate. |
 | `pcsx2_load_state` | P/V/S with saved slot | Slot and queued-load acknowledgement | Replaces guest state asynchronously; invalidates native generation on load attempt | OFFLINE PASS F for wire semantics. Restoration and invalidation on a guest UNTESTED. | UNTESTED — outside read-only gate. |
@@ -43,7 +43,7 @@
 | `ps2recomp_lookup_function` | L with project root | Matching override filenames/functions and TOML excerpts or no results | Reads host files | OFFLINE PASS R. No guest needed. | UNTESTED in Gate A — host-only, OFFLINE PASS above. |
 | `ps2recomp_list_overrides` | L with override directory | Sorted address/filename rows or directory error | Reads host files | OFFLINE PASS R. No guest needed. | UNTESTED in Gate A — host-only, OFFLINE PASS above. |
 
-**Gate B.** All guest execution-control cases remain UNTESTED. The operator stopped before boot. The [offline preflight](gate-b-preflight.md) records the verified binaries and regression results. The [revised campaign](disposable-validation.md) awaits separate approval.
+**Gate B.** The [live report](gate-b-live.md) records the clean, signed ARM64 package and verified disposable entry boundary. Execution-control cases remain UNTESTED at this checkpoint. The [revised procedure](disposable-validation.md) defines their acceptance criteria.
 
 ## Source findings and implementation order
 
