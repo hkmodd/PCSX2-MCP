@@ -2,7 +2,7 @@
 
 ## Select a disposable VM
 
-Build and configure the adapter using the [macOS guide](macos-arm64.md). Use a new isolated Devel app/data directory, short private PINE socket and unused TCP port for each fixture. Give it only disposable memory cards, state slots and a legally obtained BIOS. Record the signed binary hash, PID, bundle path, boot ELF hash, data root and endpoints. Verify both listeners belong to that PID. Finish the initial read-only handshake and manually establish a paused EE boundary. Record session, generation, epoch, PC and inventory. Keep logs of calls, errors, cycle samples and independent GUI observations. No guest experiments have been performed on this branch.
+Build and configure the adapter using the [macOS guide](macos-arm64.md). Use a new isolated Devel app/data directory, short private PINE socket and unused TCP port for each fixture. Give it only disposable memory cards, state slots and a legally obtained BIOS. Record the signed binary hash, PID, bundle path, boot ELF hash, data root and endpoints. Verify both listeners belong to that PID. Finish the initial read-only handshake and manually establish a paused EE boundary. Record session, generation, epoch, PC and inventory. Keep logs of calls, errors, cycle samples and independent GUI observations. The [Gate A report](gate-a-read-only.md) records the completed read-only guest campaign. Gate B remains pending.
 
 For a deliberately selected session, the operator starts a **separate stdio process** with two fixed environment variables taken from the verified native status. An example configuration follows. Replace all three paths/values. Use a distinct server name to avoid reusing an existing debugger.
 
