@@ -18,6 +18,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { DebugServerClient } from './debug-server-client.js';
 import { PineClient, EmuStatus } from './pine-client.js';
+import { pineEndpoint, endpointName } from './pine-endpoint.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -71,8 +72,8 @@ const server = new McpServer({ name: 'pcsx2-ultimate-debugger', version: '2.0.0'
 // ==========================================================
 server.tool('pcsx2_connect',
   'Connect to PCSX2. Tries DebugServer (21512), then Pine (28011). DebugServer gives FULL access (128-bit regs, expressions, conditional BP, native disasm). Pine gives memory + game info.',
-  { debug_port: z.number().default(21512).describe('DebugServer port'), pine_port: z.number().default(28011).describe('Pine IPC port'), mode: z.enum(['auto', 'debug', 'pine']).default('auto') },
-  async ({ debug_port, pine_port, mode }) => {
+  { debug_port: z.number().default(21512).describe('DebugServer port'), pine_endpoint: z.string().optional().describe('Absolute Unix socket path or tcp://host:port'), pine_port: z.number().default(28011).describe('Pine IPC port'), mode: z.enum(['auto', 'debug', 'pine']).default('auto') },
+  async ({ debug_port, pine_port, pine_endpoint, mode }) => {
     const results: string[] = [];
     // Try DebugServer
     if (mode === 'auto' || mode === 'debug') {
@@ -90,13 +91,14 @@ server.tool('pcsx2_connect',
     // Try Pine
     if (mode === 'auto' || mode === 'pine') {
       try {
-        pine = new PineClient('127.0.0.1', pine_port);
+        const endpoint = pineEndpoint(pine_port, pine_endpoint ?? process.env.PCSX2_PINE_ENDPOINT);
+        pine = new PineClient(undefined, pine_port, endpoint);
         await pine.connect();
         const title = await pine.getTitle();
-        results.push(`✅ Pine IPC: connected (${title})`);
+        results.push(`✅ Pine IPC: connected (${title}, ${endpointName(endpoint)})`);
       } catch (e: any) {
         pine = null;
-        results.push(`❌ Pine (port ${pine_port}): ${e.message}`);
+        results.push(`❌ Pine: ${e.message}`);
       }
     }
     if (!hasDebug() && !hasPine()) {

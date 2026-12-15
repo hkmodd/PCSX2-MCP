@@ -20,6 +20,7 @@
  */
 
 import * as net from 'node:net';
+import { pineEndpoint, endpointName, type PineEndpoint } from './pine-endpoint.js';
 
 // ============================================================
 //  Opcodes — MUST match PCSX2's PINE.cpp IPCCommand enum exactly
@@ -46,8 +47,7 @@ export enum PineCmd {
 export enum EmuStatus { Running = 0, Paused = 1, Shutdown = 2 }
 
 export class PineClient {
-  private host: string;
-  private port: number;
+  private endpoint: PineEndpoint;
   private socket: net.Socket | null = null;
   private connected = false;
 
@@ -55,18 +55,17 @@ export class PineClient {
   // We MUST serialize commands to prevent response interleaving.
   private commandQueue: Promise<any> = Promise.resolve();
 
-  constructor(host = '127.0.0.1', port = 28011) {
-    this.host = host;
-    this.port = port;
+  constructor(host?: string, port = 28011, endpoint?: PineEndpoint) {
+    this.endpoint = endpoint ?? (host === undefined ? pineEndpoint(port) : { host, port });
   }
 
   async connect(): Promise<void> {
     return new Promise((resolve, reject) => {
       this.socket = new net.Socket();
       this.socket.setNoDelay(true);  // disable Nagle for low-latency IPC
-      const timeout = setTimeout(() => { this.socket?.destroy(); reject(new Error('Pine timeout')); }, 3000);
-      this.socket.connect(this.port, this.host, () => { clearTimeout(timeout); this.connected = true; resolve(); });
-      this.socket.on('error', (e) => { clearTimeout(timeout); this.connected = false; reject(e); });
+      const timeout = setTimeout(() => { this.socket?.destroy(); reject(new Error('PINE connect timeout at ' + endpointName(this.endpoint))); }, 3000);
+      this.socket.connect(this.endpoint, () => { clearTimeout(timeout); this.connected = true; resolve(); });
+      this.socket.on('error', (e) => { clearTimeout(timeout); this.connected = false; reject(new Error(endpointName(this.endpoint) + ": " + e.message)); });
       this.socket.on('close', () => { this.connected = false; });
     });
   }
