@@ -17,7 +17,7 @@
  * Response: {"ok":true, ...}\n
  */
 
-import { parseStatus, parseOwner, parseCleanup } from './debug-contract.js';
+import { parseStatus, parseOwner, parseCleanup, parseBacktrace } from './debug-contract.js';
 import { z } from 'zod';
 import { RequestStream } from './request-stream.js';
 
@@ -356,11 +356,10 @@ export class DebugServerClient {
     return resp.modules;
   }
 
-  /** Get call stack backtrace using PCSX2's MipsStackWalk */
-  async getBacktrace(cpu: CpuTarget = 'ee', maxFrames = 32): Promise<Array<{ entry: string; pc: string; sp: string; stack_size: number; disasm: string }>> {
+  async getBacktrace(cpu: CpuTarget = 'ee', maxFrames = 32) {
     const resp = await this.send({ cmd: 'get_backtrace', cpu, max_frames: maxFrames });
     if (!resp.ok) throw new Error(resp.error);
-    return resp.frames;
+    return parseBacktrace(resp, maxFrames);
   }
 
   // ===== Bulk Operations =====

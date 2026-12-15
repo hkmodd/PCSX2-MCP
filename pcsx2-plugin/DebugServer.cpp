@@ -780,6 +780,7 @@ namespace DebugServer
 			j.endArray();
 			j.endObject();
 		}
+#ifndef PCSX2_MCP_PINNED
 		// ----- GET BACKTRACE -----
 		else if (cmd == "get_backtrace")
 		{
@@ -787,9 +788,6 @@ namespace DebugServer
 			if (maxFrames > 128) maxFrames = 128;
 
 			u32 pc = cpu->getPC();
-			#ifdef PCSX2_MCP_PINNED
-			auto frames = cpu->StackTrace(nullptr);
-#else
 			u32 ra = cpu->getRegister(0, 31); // $ra
 			u32 sp = cpu->getRegister(0, 29); // $sp
 
@@ -808,7 +806,6 @@ namespace DebugServer
 			}
 
 			auto frames = MipsStackWalk::Walk(cpu, pc, ra, sp, threadEntry, threadStackTop);
-#endif
 
 			j.startObject();
 			j.kv("ok", true);
@@ -830,6 +827,7 @@ namespace DebugServer
 			j.endArray();
 			j.endObject();
 		}
+#endif
 		// ----- IS VALID ADDRESS -----
 		else if (cmd == "is_valid_address")
 		{

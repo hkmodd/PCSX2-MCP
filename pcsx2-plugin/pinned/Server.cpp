@@ -3,7 +3,9 @@
 #define PCSX2_MCP_PINNED
 #include "Server.h"
 #include "../DebugServer.cpp"
+#include "Backtrace.h"
 #include "Control.h"
+#include "DebugTools/Debug.h"
 #include "DebugTools/MIPSAnalyst.h"
 #include "Hooks.h"
 #include "Hex.h"
@@ -175,6 +177,42 @@ public:
         pendingReason = "owned_breakpoint";
     }
     return !pendingReason.isEmpty();
+  }
+
+  // Called on the outer CPU service boundary after the paused-state check.
+  Object backtrace(DebugInterface &cpu, int limit) {
+    if (limit < 1 || limit > 128)
+      return error("invalid backtrace frame limit");
+    auto read = [&](u32 address) -> std::optional<u32> {
+      u32 word;
+      if ((address & 3) || !cpu.ReadBytes(address, &word, sizeof(word)))
+        return {};
+      return word;
+    };
+    const u32 pc = cpu.getPC();
+    const u32 sp = cpu.getRegister(0, 29);
+    const u32 ra = cpu.getRegister(0, 31);
+    auto entryAt = [&](u32 address) -> std::optional<u32> {
+      const auto symbol = cpu.GetSymbolGuardian().FunctionOverlappingAddress(address);
+      if (!symbol.address.valid() || (symbol.address.value & 3) ||
+          address < symbol.address.value || address - symbol.address.value >= symbol.size)
+        return {};
+      return symbol.address.value;
+    };
+    const auto head = inspectBacktrace(pc, ra, limit, read, entryAt);
+    if (!head)
+      return error("unreadable or unaligned current PC");
+    std::string disasm;
+    R5900::disR5900Fasm(disasm, head->instruction, pc, true);
+    const Object frame{{"pc", hex(pc)}, {"sp", hex(sp)},
+                       {"entry", head->entry ? QJsonValue(hex(*head->entry)) : QJsonValue::Null},
+                       {"stack_size", QJsonValue::Null}, {"disasm", QString::fromStdString(disasm)}};
+    Object result{{"ok", true}, {"frames", QJsonArray{frame}}, {"frame_count", 1},
+                  {"partial", true}, {"reason", limit == 1 ? "frame limit" :
+                      "no verified caller unwind rule or thread stack bounds"}};
+    if (head->linkHint)
+      result["link_hint"] = Object{{"call_pc", hex(ra - 8)}, {"return_pc", hex(ra)}};
+    return result;
   }
 
   Object registers() {
@@ -364,6 +402,8 @@ public:
         return Object{{"ok", true}};
       return {};
     }
+    if (cmd == "get_backtrace")
+      return backtrace(*cpu, q.value("max_frames").toInt(32));
     if (cmd == "snapshot") {
       Object snap{{"registers", registers()},
                   {"pc", hex(r5900Debug.getPC())},

@@ -57,7 +57,7 @@ test('stdio debugger value rendering, guarded memory operations and stop reporti
         case 'disassemble': result={instructions:[{address:pc,opcode:'0x00000000',disasm:'nop'}]}; break;
         case 'get_threads': result={threads:[{id:7,pc,status:1,wait_type:0}]}; break;
         case 'get_modules': assert.equal(q.cpu,'iop'); result={modules:[{name:'homebrew',version:12}]}; break;
-        case 'get_backtrace': result={frames:[{entry:pc,pc,sp:next,stack_size:16,disasm:'nop'}]}; break;
+        case 'get_backtrace': result={partial:true,reason:'frame limit',frame_count:1,frames:[{entry:pc,pc,sp:next,stack_size:null,disasm:'nop'}]}; break;
         case 'list_memchecks': result={memchecks:[{start:pc,end:next,hits:3,last_pc:pc}]}; break;
         case 'set_memcheck': case 'remove_memcheck':
           result={ok:false,error:'private watchpoints unsupported on pinned interpreter'}; break;

@@ -492,9 +492,10 @@ server.tool('pcsx2_get_backtrace', 'Get call stack backtrace (stack walk). Shows
   exclusive(async ({ cpu, max_frames }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
-      const frames = await debugServer!.getBacktrace(cpu, max_frames);
-      if (frames.length === 0) return { content: [{ type: 'text' as const, text: 'No stack frames (may not be paused, or no thread running).' }] };
-      const lines = frames.map((f, i) => `#${i} entry=${f.entry} pc=${f.pc} sp=${f.sp} size=${f.stack_size}  ${f.disasm}`);
+      const {frames, reason, hint} = await debugServer!.getBacktrace(cpu, max_frames);
+      const lines = frames.map((f, i) => `#${i} entry=${f.entry ?? 'unknown'} pc=${f.pc} sp=${f.sp} size=${f.stack_size ?? 'unknown'}  ${f.disasm}`);
+      if (hint) lines.push(`Unverified link hint: call=${hint.call_pc} return=${hint.return_pc}`);
+      lines.push(`Partial trace: ${reason}`);
       return { content: [{ type: 'text' as const, text: `Call stack (${frames.length} frames):\n${lines.join('\n')}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
   })

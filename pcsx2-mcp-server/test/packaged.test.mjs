@@ -19,7 +19,7 @@ test('packaged diagnostic reports no VM and rejects guest operations', {skip:!pr
   assert.equal(first.pc_fresh,false); assert.equal(first.pc_valid,false);
   assert.equal(first.active_operation,null); assert.equal(first.ownership,'exact');
   assert.equal(first.pc,undefined);assert.deepEqual(await client.stopEvent(),{});
-  for(const action of [()=>client.readRegisters(),()=>client.step(),()=>client.snapshot([]),()=>client.pause()])
+  for(const action of [()=>client.readRegisters(),()=>client.getBacktrace("ee"),()=>client.getBacktrace("iop"),()=>client.step(),()=>client.snapshot([]),()=>client.pause()])
     await assert.rejects(action,/paused CPU boundary required|no VM/);
   assert.deepEqual(await client.getStatus(),first);
 });
