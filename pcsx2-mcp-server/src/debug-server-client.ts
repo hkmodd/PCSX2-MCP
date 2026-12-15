@@ -269,6 +269,18 @@ export class DebugServerClient {
     if (!resp.ok) throw new Error(resp.error);
   }
 
+  async stopEvent() {
+    const reply = await this.send({cmd:'get_stop_event'});
+    if (!reply.ok) throw new Error(reply.error);
+    return reply.event;
+  }
+
+  async snapshot(ranges: {address:string; length:number}[]) {
+    const reply = await this.send({cmd:'snapshot',ranges});
+    if (!reply.ok) throw new Error(reply.error);
+    return reply.data;
+  }
+
   /** Single-step one instruction (delay slot aware) */
   async step(cpu: CpuTarget = 'ee'): Promise<StepResult> {
     const resp = await this.send({ cmd: 'step', cpu });

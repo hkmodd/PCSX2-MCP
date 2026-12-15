@@ -43,6 +43,7 @@ typedef int socket_t;
 #include "Breakpoints.h"
 #include "MipsStackWalk.h"
 
+#include <unordered_map>
 #include <cstring>
 #include <cstdio>
 #include <string>
@@ -295,9 +296,17 @@ namespace DebugServer
 	// Command Handlers
 	// ============================================================
 
-	static std::string handleCommand(const std::string& jsonLine)
+#ifdef PCSX2_MCP_PINNED
+	static auto debugRead8(DebugInterface* cpu, u32 a, bool& ok) { return cpu->Read8(a, &ok); }
+	static auto debugRead32(DebugInterface* cpu, u32 a, bool& ok) { return cpu->Read32(a, &ok); }
+	static bool debugWrite8(DebugInterface* cpu, u32 a, u8 v) { return cpu->Write8(a, v); }
+#else
+	static auto debugRead8(DebugInterface* cpu, u32 a, bool& ok) { return cpu->read8(a, ok); }
+	static auto debugRead32(DebugInterface* cpu, u32 a, bool& ok) { return cpu->read32(a, ok); }
+	static bool debugWrite8(DebugInterface* cpu, u32 a, u8 v) { cpu->write8(a, v); return true; }
+#endif
+	static std::string handleParameters(const std::unordered_map<std::string, JsonValue>& params)
 	{
-		auto params = parseJsonObject(jsonLine);
 		std::string cmd = getStr(params, "cmd");
 		std::string cpuName = getStr(params, "cpu", "ee");
 		DebugInterface* cpu = getCpu(cpuName);
@@ -406,8 +415,8 @@ namespace DebugServer
 			for (int i = 0; i < len; i++)
 			{
 				bool valid = true;
-				u32 byte = cpu->read8(addr + i, valid);
-				if (!valid) byte = 0;
+				u32 byte = debugRead8(cpu, addr + i, valid);
+				if (!valid) return R"({"ok":false,"error":"unmapped memory"})";
 				char hb[4];
 				snprintf(hb, sizeof(hb), "%02x", byte & 0xFF);
 				hexStr += hb;
@@ -424,7 +433,7 @@ namespace DebugServer
 			for (size_t i = 0; i + 1 < hexData.size(); i += 2)
 			{
 				u8 byte = (u8)strtoul(hexData.substr(i, 2).c_str(), nullptr, 16);
-				cpu->write8(addr + written, byte);
+				if (!debugWrite8(cpu, addr + written, byte)) return R"({"ok":false,"error":"partial or invalid write"})";
 				written++;
 			}
 			j.startObject();
@@ -449,7 +458,7 @@ namespace DebugServer
 				if (!cpu->isValidAddress(pc)) break;
 
 				bool valid = true;
-				u32 opcode = cpu->read32(pc, valid);
+				u32 opcode = debugRead32(cpu, pc, valid);
 
 				j.startObject();
 				j.key("address"); j.valHex32(pc);
@@ -540,7 +549,11 @@ namespace DebugServer
 			else if (typeStr == "onchange") cond = (MemCheckCondition)(MEMCHECK_WRITE | MEMCHECK_WRITE_ONCHANGE);
 
 			MemCheckResult result = MEMCHECK_BREAK;
+			#ifdef PCSX2_MCP_PINNED
+			if (actionStr == "log") return R"({"ok":false,"error":"unsupported log watchpoint"})";
+#else
 			if (actionStr == "log") result = MEMCHECK_LOG;
+#endif
 			else if (actionStr == "both") result = MEMCHECK_BOTH;
 
 			auto bpCpu = getBpCpu(cpuName);
@@ -611,7 +624,11 @@ namespace DebugServer
 				j.startObject();
 				j.key("start"); j.valHex32(mc.start);
 				j.key("end"); j.valHex32(mc.end);
+				#ifdef PCSX2_MCP_PINNED
+				j.kv("hits", (int64_t)mc.totalHits);
+#else
 				j.kv("hits", (int64_t)mc.numHits);
+#endif
 				j.key("last_pc"); j.valHex32(mc.lastPC);
 				j.key("last_addr"); j.valHex32(mc.lastAddr);
 				if (!mc.description.empty())
@@ -671,7 +688,7 @@ namespace DebugServer
 			j.kv("in_bios", inBios);
 
 			bool valid = true;
-			u32 opcode = cpu->read32(newPc, valid);
+			u32 opcode = debugRead32(cpu, newPc, valid);
 			j.key("opcode"); j.valHex32(opcode);
 			j.endObject();
 		}
@@ -684,7 +701,7 @@ namespace DebugServer
 			CBreakPoints::SetSkipFirst(getBpCpu(cpuName), pc);
 
 			bool valid = true;
-			u32 opcode = cpu->read32(pc, valid);
+			u32 opcode = debugRead32(cpu, pc, valid);
 			u32 op = (opcode >> 26) & 63;
 
 			u32 bpAddr = pc + 8; // default: skip instruction + delay slot
@@ -762,6 +779,9 @@ namespace DebugServer
 			if (maxFrames > 128) maxFrames = 128;
 
 			u32 pc = cpu->getPC();
+			#ifdef PCSX2_MCP_PINNED
+			auto frames = cpu->StackTrace(nullptr);
+#else
 			u32 ra = cpu->getRegister(0, 31); // $ra
 			u32 sp = cpu->getRegister(0, 29); // $sp
 
@@ -780,6 +800,7 @@ namespace DebugServer
 			}
 
 			auto frames = MipsStackWalk::Walk(cpu, pc, ra, sp, threadEntry, threadStackTop);
+#endif
 
 			j.startObject();
 			j.kv("ok", true);
@@ -821,7 +842,7 @@ namespace DebugServer
 			for (int i = 0; i < maxLen; i++)
 			{
 				bool valid = true;
-				u32 byte = cpu->read8(addr + i, valid);
+				u32 byte = debugRead8(cpu, addr + i, valid);
 				if (!valid || byte == 0) break;
 				str += (char)byte;
 			}
@@ -873,6 +894,7 @@ namespace DebugServer
 	// ============================================================
 	// TCP Server
 	// ============================================================
+	#ifndef PCSX2_MCP_PINNED
 	static std::atomic<bool> s_running{false};
 	static std::thread s_serverThread;
 	static socket_t s_listenSocket = SOCKET_INVALID;
@@ -903,7 +925,7 @@ namespace DebugServer
 
 				if (line.empty()) continue;
 
-				std::string response = handleCommand(line);
+				std::string response = handleParameters(parseJsonObject(line));
 				response += "\n";
 
 				size_t sent = 0;
@@ -1032,4 +1054,5 @@ namespace DebugServer
 		// Future: notify connected clients of breakpoint events
 	}
 
+#endif
 } // namespace DebugServer

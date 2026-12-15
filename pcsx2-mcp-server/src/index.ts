@@ -404,6 +404,21 @@ server.tool('pcsx2_pause', 'Pause/halt the emulator. Returns current PC.',
 );
 
 // ==========================================================
+// Read-only extensions in the pinned Qt integration.
+server.tool('pcsx2_get_stop_event','Read the latest native stop record.',{}, async () => {
+  try {
+    if (!hasDebug()) throw new Error('DebugServer disconnected');
+    return {content:[{type:'text' as const,text:JSON.stringify(await debugServer!.stopEvent())}]};
+  } catch (e) {return {isError:true,content:[{type:'text' as const,text:String(e)}]};}
+});
+server.tool('pcsx2_snapshot','Capture paused EE registers and selected RAM.',{
+  ranges:z.array(z.object({address:z.string(),length:z.number().int().min(1).max(4096)})).max(16)
+}, async ({ranges}) => {
+  try {
+    if (!hasDebug()) throw new Error('DebugServer disconnected');
+    return {content:[{type:'text' as const,text:JSON.stringify(await debugServer!.snapshot(ranges))}]};
+  } catch (e) {return {isError:true,content:[{type:'text' as const,text:String(e)}]};}
+});
 //  TOOL: pcsx2_get_threads / pcsx2_get_modules
 // ==========================================================
 server.tool('pcsx2_get_threads', 'List EE/IOP BIOS threads with their status.',
