@@ -113,3 +113,11 @@ for (const failure of ['timeout','disconnect']) test('pending status '+failure+'
   assert.equal(c.isConnected(),false);
   assert.equal(calls,2);
 });
+
+test('step success with a timeout event is effect-unknown and retires the stream',async t=>{
+  const c=await fixture(t,(s,q)=>respond(s,q,q.cmd==='status' ? {ok:true,data:status('paused')} :
+    {ok:true,old_pc:address,new_pc:address,opcode:'0x00000000',disasm:'nop',event:{reason:'timeout',pc:address}}));
+  await c.getStatus();
+  await assert.rejects(c.step(),/outcome unknown/);
+  assert.equal(c.isConnected(),false);
+});

@@ -23,3 +23,28 @@ test('packaged diagnostic reports no VM and rejects guest operations', {skip:!pr
     await assert.rejects(action,/paused CPU boundary required|no VM/);
   assert.deepEqual(await client.getStatus(),first);
 });
+
+test('packaged native handler checks selected identity before returning a stop record', {
+  skip:!process.env.PCSX2_MCP_TEST_BIN,timeout:10000
+}, async t=>{
+  const child=spawn(process.env.PCSX2_MCP_TEST_BIN,['--mcp-diagnostic'],{stdio:['ignore','pipe','inherit']});
+  t.after(async()=>{if(child.exitCode===null && !child.signalCode){const closed=once(child,'exit');child.kill();await closed;}});
+  const [line]=await once(createInterface({input:child.stdout}),'line');
+  const net=await import('node:net');
+  const peer=net.createConnection(Number(line),'127.0.0.1');
+  t.after(()=>peer.destroy());
+  const lines=createInterface({input:peer});
+  let id=0;
+  async function send(cmd,fields={}) {
+    const reply=once(lines,'line');
+    peer.write(JSON.stringify({cmd,id:++id,...fields})+'\n');
+    return JSON.parse((await reply)[0]);
+  }
+  const {data}=await send('status');
+  assert.equal(data.session_guard,true);
+  for(const [session,generation,ok] of [[data.session,data.generation,true],[data.session,'100',false],['different',data.generation,false]]) {
+    const reply=await send('get_stop_event',{expected_session:session,expected_generation:generation});
+    assert.equal(reply.ok,ok);
+    if(!ok) assert.match(reply.error,/session or generation changed/);
+  }
+});

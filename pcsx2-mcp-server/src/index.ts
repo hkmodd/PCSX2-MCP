@@ -15,6 +15,7 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { DebugServerClient } from './debug-server-client.js';
 import { PineClient, EmuStatus } from './pine-client.js';
@@ -25,11 +26,24 @@ import * as path from 'node:path';
 // ===== State =====
 let debugServer: DebugServerClient | null = null;
 let pine: PineClient | null = null;
-const memSnapshots = new Map<string, { addr: number; data: Buffer }>();
+const memSnapshots = new Map<string, { identity: string; data: Buffer }>();
 const PS2RECOMP_ROOT = process.env.PS2RECOMP_ROOT || (process.platform !== 'win32' ? process.cwd() : 'E:\\Programmi VARI\\PROGETTI\\PS2Recomp');
 
+// Operator-supplied launch configuration. Tool arguments cannot change this selection.
+const selected = process.env.PCSX2_MCP_SESSION !== undefined || process.env.PCSX2_MCP_GENERATION !== undefined
+  ? z.object({session:z.string().uuid(), generation:z.string().regex(/^(0|[1-9]\d*)$/)})
+      .parse({session:process.env.PCSX2_MCP_SESSION, generation:process.env.PCSX2_MCP_GENERATION})
+  : undefined;
+
 // ===== Helpers =====
-function parseAddr(s: string): number { return parseInt(s.replace(/^0x/i, ''), 16); }
+function parseAddr(s: string): number {
+  if (!/^(?:0x)?[0-9a-f]{1,8}$/i.test(s)) throw new Error('Expected a 32-bit hexadecimal address');
+  return parseInt(s.replace(/^0x/i, ''), 16);
+}
+
+function checkRange(addr: number, length: number) {
+  if (addr + length > 0x100000000) throw new Error('Address range wraps');
+}
 
 function hexDump(buf: Buffer, base: number): string {
   const lines: string[] = [];
@@ -53,13 +67,15 @@ function hasDebug(): boolean { return debugServer?.isConnected() ?? false; }
 function hasPine(): boolean { return pine?.isConnected() ?? false; }
 
 async function readMem(addr: number, len: number): Promise<Buffer> {
-  if (hasDebug()) return debugServer!.readMemoryBuffer('0x' + addr.toString(16), len);
+  checkRange(addr, len);
+  if (debugServer) return debugServer.readMemoryBuffer('0x' + addr.toString(16), len);
   if (hasPine()) return pine!.readMemory(addr, len);
   throw new Error('No connection — use pcsx2_connect first');
 }
 
 async function writeMem(addr: number, data: Buffer): Promise<void> {
-  if (hasDebug()) { await debugServer!.writeMemory('0x' + addr.toString(16), data.toString('hex')); return; }
+  checkRange(addr, data.length);
+  if (debugServer) { await debugServer.writeMemory('0x' + addr.toString(16), data.toString('hex')); return; }
   if (hasPine()) { await pine!.writeMemory(addr, data); return; }
   throw new Error('No connection');
 }
@@ -67,13 +83,28 @@ async function writeMem(addr: number, data: Buffer): Promise<void> {
 // ===== MCP Server =====
 const server = new McpServer({ name: 'pcsx2-ultimate-debugger', version: '2.0.0' }, { capabilities: { tools: {}, resources: {} } });
 
+// A single MCP call may span many wire requests. Reject overlapping calls
+// before dispatch so a reconnect cannot redirect the remainder to another VM.
+let busy = false;
+function exclusive<A>(handler: (args: A) => Promise<CallToolResult>) {
+  return async (args: A): Promise<CallToolResult> => {
+    if (busy) return {isError:true, content:[{type:'text', text:'Adapter busy; request was not dispatched'}]};
+    busy = true;
+    try { return await handler(args); }
+    finally { busy = false; }
+  };
+}
+
 // ==========================================================
 //  TOOL: pcsx2_connect
 // ==========================================================
 server.tool('pcsx2_connect',
   'Connect to PCSX2. Tries DebugServer (21512), then Pine (28011). DebugServer gives FULL access (128-bit regs, expressions, conditional BP, native disasm). Pine gives memory + game info.',
-  { debug_port: z.number().default(21512).describe('DebugServer port'), pine_endpoint: z.string().optional().describe('Absolute Unix socket path or tcp://host:port'), pine_port: z.number().default(28011).describe('Pine IPC port'), mode: z.enum(['auto', 'debug', 'pine']).default('auto') },
-  async ({ debug_port, pine_port, pine_endpoint, mode }) => {
+  { debug_port: z.number().int().default(21512).describe('DebugServer port'), pine_endpoint: z.string().optional().describe('Absolute Unix socket path or tcp://host:port'), pine_port: z.number().int().default(28011).describe('Pine IPC port'), mode: z.enum(['auto', 'debug', 'pine']).default('auto') },
+  exclusive(async ({ debug_port, pine_port, pine_endpoint, mode }) => {
+    if (selected && mode !== 'debug')
+      return {isError:true, content:[{type:'text', text:'Selected VM requires native debug mode'}]};
+    memSnapshots.clear();
     debugServer?.disconnect();
     pine?.disconnect();
     debugServer = null;
@@ -82,7 +113,7 @@ server.tool('pcsx2_connect',
     // Try DebugServer
     if (mode === 'auto' || mode === 'debug') {
       try {
-        debugServer = new DebugServerClient('127.0.0.1', debug_port);
+        debugServer = new DebugServerClient('127.0.0.1', debug_port, 10000, selected);
         await debugServer.connect();
         const st = await debugServer.getStatus();
         results.push('DebugServer connected: ' + JSON.stringify(st));
@@ -112,14 +143,14 @@ server.tool('pcsx2_connect',
       results.push('For Pine: enable IPC in PCSX2 settings');
     }
     return { content: [{ type: 'text' as const, text: results.join('\n') }], isError: !hasDebug() && !hasPine() };
-  }
+  })
 );
 
 // ==========================================================
 //  TOOL: pcsx2_status
 // ==========================================================
 server.tool('pcsx2_status', 'Get connection + emulator status.', {},
-  async () => {
+  exclusive(async () => {
     try {
       if (debugServer && !hasDebug()) throw new Error('DebugServer disconnected; reconnect explicitly');
       if (!hasDebug() && !hasPine()) throw new Error('No connection; call pcsx2_connect');
@@ -129,15 +160,15 @@ server.tool('pcsx2_status', 'Get connection + emulator status.', {},
     } catch (e: any) {
       return {isError:true, content:[{type:'text' as const, text:e.message}]};
     }
-  }
+  })
 );
 
 // ==========================================================
 //  TOOL: pcsx2_read_memory
 // ==========================================================
 server.tool('pcsx2_read_memory', 'Read PS2 memory. Returns hex dump.',
-  { address: z.string(), length: z.number().min(1).max(4096).default(256), format: z.enum(['hexdump', 'hex', 'u32_array', 'ascii']).default('hexdump') },
-  async ({ address, length, format }) => {
+  { address: z.string(), length: z.number().int().min(1).max(4096).default(256), format: z.enum(['hexdump', 'hex', 'u32_array', 'ascii']).default('hexdump') },
+  exclusive(async ({ address, length, format }) => {
     try {
       const addr = parseAddr(address);
       const data = await readMem(addr, length);
@@ -151,7 +182,7 @@ server.tool('pcsx2_read_memory', 'Read PS2 memory. Returns hex dump.',
       } else text = data.toString('ascii').replace(/[^\x20-\x7E]/g, '.');
       return { content: [{ type: 'text' as const, text: `Memory at 0x${addr.toString(16)} (${length}B):\n\n${text}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
@@ -159,22 +190,25 @@ server.tool('pcsx2_read_memory', 'Read PS2 memory. Returns hex dump.',
 // ==========================================================
 server.tool('pcsx2_write_memory', 'Write hex data to PS2 memory. USE WITH CAUTION.',
   { address: z.string(), data: z.string().describe('Hex data e.g. "0102030405"') },
-  async ({ address, data }) => {
+  exclusive(async ({ address, data }) => {
     try {
       const addr = parseAddr(address);
-      const buf = Buffer.from(data.replace(/\s/g, ''), 'hex');
+      const hex = data.replace(/\s/g, '');
+      if (!/^(?:[0-9a-f]{2})+$/i.test(hex) || hex.length > 65536)
+        throw new Error('Expected 1..32768 complete hex bytes');
+      const buf = Buffer.from(hex, 'hex');
       await writeMem(addr, buf);
       return { content: [{ type: 'text' as const, text: `Wrote ${buf.length} bytes to 0x${addr.toString(16)}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
 //  TOOL: pcsx2_read_string  
 // ==========================================================
 server.tool('pcsx2_read_string', 'Read null-terminated string from PS2 memory.',
-  { address: z.string(), max_length: z.number().default(256) },
-  async ({ address, max_length }) => {
+  { address: z.string(), max_length: z.number().int().min(1).max(4096).default(256) },
+  exclusive(async ({ address, max_length }) => {
     try {
       if (hasDebug()) {
         const str = await debugServer!.readString(address, max_length);
@@ -186,7 +220,7 @@ server.tool('pcsx2_read_string', 'Read null-terminated string from PS2 memory.',
       const str = data.subarray(0, idx >= 0 ? idx : data.length).toString('ascii');
       return { content: [{ type: 'text' as const, text: `"${str}" (${str.length} chars)` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
@@ -194,8 +228,8 @@ server.tool('pcsx2_read_string', 'Read null-terminated string from PS2 memory.',
 // ==========================================================
 server.tool('pcsx2_read_registers',
   'Read ALL EE registers — FULL 128-bit values. Categories: GPR, CP0, FPR, FCR, VU0F, VU0I, GSPRIV. Requires DebugServer.',
-  { category: z.number().min(-1).max(6).default(-1).describe('-1 for all, 0=GPR, 1=CP0, 2=FPR, 3=FCR, 4=VU0F, 5=VU0I, 6=GSPRIV'), cpu: z.enum(['ee', 'iop']).default('ee') },
-  async ({ category, cpu }) => {
+  { category: z.number().int().min(-1).max(6).default(-1).describe('-1 for all, 0=GPR, 1=CP0, 2=FPR, 3=FCR, 4=VU0F, 5=VU0I, 6=GSPRIV'), cpu: z.enum(['ee', 'iop']).default('ee') },
+  exclusive(async ({ category, cpu }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected. Patch PCSX2 with pcsx2-plugin/DebugServer.cpp' }], isError: true };
     try {
       const cat = category >= 0 ? category : undefined;
@@ -208,7 +242,7 @@ server.tool('pcsx2_read_registers',
         if (!cd.regs) continue;
         lines.push(`--- ${catName} (${cd.size}-bit × ${cd.count}) ---`);
         for (const reg of cd.regs) {
-          lines.push(`  ${(reg.name as string).padEnd(10)} = ${reg.display}`);
+          lines.push(`  ${(reg.name as string).padEnd(10)} = ${reg.value}${reg.display ? ` (${reg.display})` : ''}`);
         }
         lines.push('');
       }
@@ -217,36 +251,36 @@ server.tool('pcsx2_read_registers',
       if (data.lo) lines.push(`LO = ${data.lo}`);
       return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
 //  TOOL: pcsx2_write_register
 // ==========================================================
 server.tool('pcsx2_write_register', 'Write a register value (supports full 128-bit hex). Requires DebugServer.',
-  { category: z.number().default(0).describe('0=GPR, 1=CP0, 2=FPR, etc.'), index: z.number().describe('Register index within category'), value: z.string().describe('Hex value (up to 128-bit)'), cpu: z.enum(['ee', 'iop']).default('ee') },
-  async ({ category, index, value, cpu }) => {
+  { category: z.number().int().default(0).describe('0=GPR, 1=CP0, 2=FPR, etc.'), index: z.number().int().describe('Register index within category'), value: z.string().describe('Hex value (up to 128-bit)'), cpu: z.enum(['ee', 'iop']).default('ee') },
+  exclusive(async ({ category, index, value, cpu }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       await debugServer!.writeRegister(category, index, value, cpu);
       return { content: [{ type: 'text' as const, text: `Set cat=${category} reg=${index} = ${value}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
 //  TOOL: pcsx2_disassemble (NATIVE PCSX2!)  
 // ==========================================================
 server.tool('pcsx2_disassemble', 'Disassemble MIPS instructions using PCSX2\'s NATIVE disassembler — perfect output. Requires DebugServer.',
-  { address: z.string(), count: z.number().min(1).max(200).default(20), cpu: z.enum(['ee', 'iop']).default('ee') },
-  async ({ address, count, cpu }) => {
+  { address: z.string(), count: z.number().int().min(1).max(200).default(20), cpu: z.enum(['ee', 'iop']).default('ee') },
+  exclusive(async ({ address, count, cpu }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const instrs = await debugServer!.disassemble(address, count, true, cpu);
       const text = instrs.map(i => `${i.address}:  ${(i.opcode as string).padEnd(12)}  ${i.disasm}`).join('\n');
       return { content: [{ type: 'text' as const, text: `Disassembly (${count} instructions):\n\n${text}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
@@ -254,14 +288,14 @@ server.tool('pcsx2_disassemble', 'Disassemble MIPS instructions using PCSX2\'s N
 // ==========================================================
 server.tool('pcsx2_evaluate', 'Evaluate a MIPS expression with full symbol support. Examples: "v0 + 0x100", "gp + 0x20", "sp - 4". Requires DebugServer.',
   { expression: z.string().describe('Expression to evaluate'), cpu: z.enum(['ee', 'iop']).default('ee') },
-  async ({ expression, cpu }) => {
+  exclusive(async ({ expression, cpu }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const r = await debugServer!.evaluate(expression, cpu);
-      if (r.ok) return { content: [{ type: 'text' as const, text: `"${expression}" = ${r.hex} (${r.result})` }] };
+      if (r.ok) return { content: [{ type: 'text' as const, text: `"${expression}" = ${r.hex} (${BigInt(r.hex!).toString()})` }] };
       else return { content: [{ type: 'text' as const, text: `Eval error: ${r.error}` }], isError: true };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
@@ -269,27 +303,27 @@ server.tool('pcsx2_evaluate', 'Evaluate a MIPS expression with full symbol suppo
 // ==========================================================
 server.tool('pcsx2_set_breakpoint', 'Set a breakpoint at an address. Supports conditional expressions! Requires DebugServer.',
   { address: z.string(), condition: z.string().optional().describe('Break only when expression is true, e.g. "v0 == 0x42"'), description: z.string().optional(), temporary: z.boolean().default(false) },
-  async ({ address, condition, description, temporary }) => {
+  exclusive(async ({ address, condition, description, temporary }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const row = await debugServer!.setBreakpoint(address, {condition, description, temporary});
       return {content:[{type:'text' as const, text:JSON.stringify(row)}]};
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 server.tool('pcsx2_remove_breakpoint', 'Remove a private breakpoint by exact address and owner.',
   { address: z.string(), owner: z.string().uuid() },
-  async ({ address, owner }) => {
+  exclusive(async ({ address, owner }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try { const row = await debugServer!.removeBreakpoint(address, owner); return { content: [{ type: 'text' as const, text: JSON.stringify(row) }] }; }
     catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 server.tool('pcsx2_list_breakpoints', 'List all breakpoints with their conditions and hit status.',
   {},
-  async () => {
+  exclusive(async () => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const bps = await debugServer!.listBreakpoints();
@@ -305,7 +339,7 @@ server.tool('pcsx2_list_breakpoints', 'List all breakpoints with their condition
       });
       return { content: [{ type: 'text' as const, text: `${bps.length} breakpoint(s):\n${lines.join('\n')}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
@@ -313,31 +347,31 @@ server.tool('pcsx2_list_breakpoints', 'List all breakpoints with their condition
 // ==========================================================
 server.tool('pcsx2_set_watchpoint', 'Set a memory watchpoint. Supports read/write/access/onchange + optional condition expression!',
   { address: z.string(), end: z.string().optional().describe('End address (default: address+4)'), type: z.enum(['read', 'write', 'readwrite', 'onchange']).default('write'), action: z.enum(['break', 'log', 'both']).default('break'), condition: z.string().optional(), description: z.string().optional() },
-  async ({ address, end, type, action, condition, description }) => {
+  exclusive(async ({ address, end, type, action, condition, description }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const endAddr = end || '0x' + (parseAddr(address) + 4).toString(16);
       await debugServer!.setMemcheck(address, endAddr, { type, action, condition, description });
       return { content: [{ type: 'text' as const, text: `Watchpoint (${type}/${action}) set at ${address}-${endAddr}${condition ? ` [cond: ${condition}]` : ''}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 server.tool('pcsx2_remove_watchpoint', 'Remove a memory watchpoint.',
   { address: z.string(), end: z.string().optional() },
-  async ({ address, end }) => {
+  exclusive(async ({ address, end }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const endAddr = end || '0x' + (parseAddr(address) + 4).toString(16);
       await debugServer!.removeMemcheck(address, endAddr);
       return { content: [{ type: 'text' as const, text: `Watchpoint removed at ${address}-${endAddr}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 server.tool('pcsx2_list_watchpoints', 'List all memory watchpoints with hit counts.',
   {},
-  async () => {
+  exclusive(async () => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const mcs = await debugServer!.listMemchecks();
@@ -345,15 +379,15 @@ server.tool('pcsx2_list_watchpoints', 'List all memory watchpoints with hit coun
       const lines = mcs.map(mc => `${mc.start}-${mc.end} | ${mc.hits} hits | last_PC=${mc.last_pc}${mc.description ? ` — ${mc.description}` : ''}`);
       return { content: [{ type: 'text' as const, text: `${mcs.length} watchpoint(s):\n${lines.join('\n')}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
 //  TOOL: pcsx2_step / step_over / continue / pause
 // ==========================================================
 server.tool('pcsx2_step', 'Execute one MIPS instruction. Returns new PC + native disasm. Requires DebugServer.',
-  { count: z.number().min(1).max(100).default(1), show_registers: z.boolean().default(false) },
-  async ({ count, show_registers }) => {
+  { count: z.number().int().min(1).max(100).default(1), show_registers: z.boolean().default(false) },
+  exclusive(async ({ count, show_registers }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const results: string[] = [];
@@ -365,63 +399,63 @@ server.tool('pcsx2_step', 'Execute one MIPS instruction. Returns new PC + native
         const regs = await debugServer!.readRegisters('ee', 0); // GPR only
         results.push('', '--- GPR ---');
         for (const reg of (regs as any).GPR?.regs || [])
-          results.push(`  ${(reg.name as string).padEnd(6)} = ${reg.display}`);
+          results.push(`  ${(reg.name as string).padEnd(6)} = ${reg.value}${reg.display ? ` (${reg.display})` : ''}`);
       }
       return { content: [{ type: 'text' as const, text: results.join('\n') }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 server.tool('pcsx2_step_over', 'Step OVER a JAL/JALR call — like "next" in a debugger. Requires DebugServer.',
   {},
-  async () => {
+  exclusive(async () => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const r = await debugServer!.stepOver();
       return { content: [{ type: 'text' as const, text: `Stepped over: ${r.old_pc} → ${r.new_pc}\n${r.disasm}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 server.tool('pcsx2_continue', 'Resume execution until breakpoint or halt.',
   {},
-  async () => {
+  exclusive(async () => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try { await debugServer!.resume(); return { content: [{ type: 'text' as const, text: 'Resumed. Use pcsx2_pause to stop.' }] }; }
     catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 server.tool('pcsx2_pause', 'Pause/halt the emulator. Returns current PC.',
   {},
-  async () => {
+  exclusive(async () => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try { const pc = await debugServer!.pause(); return { content: [{ type: 'text' as const, text: `Paused at PC=${pc}` }] }; }
     catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
 // Read-only extensions in the pinned Qt integration.
-server.tool('pcsx2_get_stop_event','Read the latest native stop record.',{}, async () => {
+server.tool('pcsx2_get_stop_event','Read the latest native stop record.',{}, exclusive(async () => {
   try {
     if (!hasDebug()) throw new Error('DebugServer disconnected');
     return {content:[{type:'text' as const,text:JSON.stringify(await debugServer!.stopEvent())}]};
   } catch (e) {return {isError:true,content:[{type:'text' as const,text:String(e)}]};}
-});
+}));
 server.tool('pcsx2_snapshot','Capture paused EE registers and selected RAM.',{
   ranges:z.array(z.object({address:z.string(),length:z.number().int().min(1).max(4096)})).max(16)
-}, async ({ranges}) => {
+}, exclusive(async ({ranges}) => {
   try {
     if (!hasDebug()) throw new Error('DebugServer disconnected');
     return {content:[{type:'text' as const,text:JSON.stringify(await debugServer!.snapshot(ranges))}]};
   } catch (e) {return {isError:true,content:[{type:'text' as const,text:String(e)}]};}
-});
+}));
 //  TOOL: pcsx2_get_threads / pcsx2_get_modules
 // ==========================================================
 server.tool('pcsx2_get_threads', 'List EE/IOP BIOS threads with their status.',
   { cpu: z.enum(['ee', 'iop']).default('ee') },
-  async ({ cpu }) => {
+  exclusive(async ({ cpu }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const threads = await debugServer!.getThreads(cpu);
@@ -429,27 +463,27 @@ server.tool('pcsx2_get_threads', 'List EE/IOP BIOS threads with their status.',
       const lines = threads.map(t => `TID ${t.id}: PC=${t.pc} status=${t.status} waitType=${t.wait_type}`);
       return { content: [{ type: 'text' as const, text: `${threads.length} threads:\n${lines.join('\n')}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 server.tool('pcsx2_get_modules', 'List loaded IOP modules.',
   {},
-  async () => {
+  exclusive(async () => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const mods = await debugServer!.getModules('iop');
       const lines = mods.map(m => `${m.name} (v${m.version})`);
       return { content: [{ type: 'text' as const, text: `${mods.length} modules:\n${lines.join('\n')}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
 //  TOOL: pcsx2_get_backtrace
 // ==========================================================
 server.tool('pcsx2_get_backtrace', 'Get call stack backtrace (stack walk). Shows function entry points, PCs, stack pointers, and disassembly for each frame. Requires DebugServer + paused state.',
-  { cpu: z.enum(['ee', 'iop']).default('ee'), max_frames: z.number().min(1).max(128).default(32) },
-  async ({ cpu, max_frames }) => {
+  { cpu: z.enum(['ee', 'iop']).default('ee'), max_frames: z.number().int().min(1).max(128).default(32) },
+  exclusive(async ({ cpu, max_frames }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
       const frames = await debugServer!.getBacktrace(cpu, max_frames);
@@ -457,7 +491,7 @@ server.tool('pcsx2_get_backtrace', 'Get call stack backtrace (stack walk). Shows
       const lines = frames.map((f, i) => `#${i} entry=${f.entry} pc=${f.pc} sp=${f.sp} size=${f.stack_size}  ${f.disasm}`);
       return { content: [{ type: 'text' as const, text: `Call stack (${frames.length} frames):\n${lines.join('\n')}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
@@ -465,48 +499,48 @@ server.tool('pcsx2_get_backtrace', 'Get call stack backtrace (stack walk). Shows
 // ==========================================================
 server.tool('pcsx2_game_info', 'Get game title, ID, version from PCSX2. Requires Pine.',
   {},
-  async () => {
+  exclusive(async () => {
     if (!hasPine()) return { content: [{ type: 'text' as const, text: 'Error: Pine not connected.' }], isError: true };
     try {
       const [t, id, uuid, gv, ev, st] = await Promise.all([pine!.getTitle(), pine!.getID(), pine!.getUUID(), pine!.getGameVersion(), pine!.getVersion(), pine!.getStatus()]);
       return { content: [{ type: 'text' as const, text: `Title: ${t}\nID: ${id}\nUUID: ${uuid}\nGame: ${gv}\nPCSX2: ${ev}\nStatus: ${st === EmuStatus.Running ? 'Running' : st === EmuStatus.Paused ? 'Paused' : 'Shutdown'}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
-server.tool('pcsx2_save_state', 'Save emulator state. Requires Pine.', { slot: z.number().min(0).max(9) },
-  async ({ slot }) => {
+server.tool('pcsx2_save_state', 'Save emulator state. Requires Pine.', { slot: z.number().int().min(0).max(9) },
+  exclusive(async ({ slot }) => {
     if (!hasPine()) return { content: [{ type: 'text' as const, text: 'Pine not connected.' }], isError: true };
-    try { await pine!.saveState(slot); return { content: [{ type: 'text' as const, text: `Saved to slot ${slot}` }] }; }
+    try { await pine!.saveState(slot); return { content: [{ type: 'text' as const, text: `Save requested for slot ${slot}; completion unverified` }] }; }
     catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
-server.tool('pcsx2_load_state', 'Load emulator state. Requires Pine.', { slot: z.number().min(0).max(9) },
-  async ({ slot }) => {
+server.tool('pcsx2_load_state', 'Load emulator state. Requires Pine.', { slot: z.number().int().min(0).max(9) },
+  exclusive(async ({ slot }) => {
     if (!hasPine()) return { content: [{ type: 'text' as const, text: 'Pine not connected.' }], isError: true };
-    try { await pine!.loadState(slot); return { content: [{ type: 'text' as const, text: `Loaded from slot ${slot}` }] }; }
+    try { memSnapshots.clear(); await pine!.loadState(slot); return { content: [{ type: 'text' as const, text: `Load requested for slot ${slot}; completion unverified` }] }; }
     catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
 //  TOOL: pcsx2_find_pattern
 // ==========================================================
 server.tool('pcsx2_find_pattern', 'Search PS2 memory for a hex pattern. Use ?? for wildcards.',
-  { pattern: z.string(), start: z.string().default('0x00100000'), end: z.string().default('0x02000000'), max_results: z.number().default(20) },
-  async ({ pattern, start, end, max_results }) => {
+  { pattern: z.string(), start: z.string().default('0x00100000'), end: z.string().default('0x02000000'), max_results: z.number().int().min(1).max(4096).default(20) },
+  exclusive(async ({ pattern, start, end, max_results }) => {
     try {
       const startAddr = parseAddr(start);
       const endAddr = parseAddr(end);
-      const parts = pattern.replace(/\s/g, '').match(/.{2}/g) || [];
-      const pat = parts.map(p => p === '??' ? null : parseInt(p, 16));
-      if (pat.length === 0) return { content: [{ type: 'text' as const, text: 'Empty pattern' }], isError: true };
+      const hex = pattern.replace(/\s/g, '');
+      if (!/^(?:[a-f0-9]{2}|\?\?)+$/i.test(hex) || hex.length > 8192 || startAddr >= endAddr)
+        throw new Error('Invalid byte pattern or search interval');
+      const pat = hex.match(/../g)!.map(p => p === '??' ? null : parseInt(p, 16));
       const results: number[] = [];
       const chunk = 4096;
       for (let a = startAddr; a < endAddr && results.length < max_results; a += chunk) {
-        let data: Buffer;
-        try { data = await readMem(a, Math.min(chunk + pat.length, endAddr - a)); } catch { continue; }
+        const data = await readMem(a, Math.min(chunk + pat.length - 1, endAddr - a));
         for (let i = 0; i <= data.length - pat.length && results.length < max_results; i++) {
           let ok = true;
           for (let j = 0; j < pat.length; j++) { if (pat[j] !== null && data[i + j] !== pat[j]) { ok = false; break; } }
@@ -516,21 +550,34 @@ server.tool('pcsx2_find_pattern', 'Search PS2 memory for a hex pattern. Use ?? f
       if (results.length === 0) return { content: [{ type: 'text' as const, text: `No matches for "${pattern}"` }] };
       return { content: [{ type: 'text' as const, text: `${results.length} match(es):\n${results.map(a => '0x' + a.toString(16).padStart(8, '0')).join('\n')}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
 //  TOOL: pcsx2_memory_diff
 // ==========================================================
 server.tool('pcsx2_memory_diff', 'Snapshot-and-compare memory. First call = snapshot, second = diff.',
-  { address: z.string(), length: z.number().default(256), name: z.string().default('default') },
-  async ({ address, length, name }) => {
+  { address: z.string(), length: z.number().int().min(1).max(65536).default(256), name: z.string().default('default') },
+  exclusive(async ({ address, length, name }) => {
     try {
       const addr = parseAddr(address);
-      const data = await readMem(addr, length);
       const key = `${name}_${addr}_${length}`;
+      const status = debugServer && await debugServer.getStatus();
+      const identity = status?.session ? `${status.session}/${status.generation}` : 'connection';
+      const previous = memSnapshots.get(key);
+      if (previous && previous.identity !== identity) {
+        memSnapshots.delete(key);
+        throw new Error('VM generation changed; diff baseline discarded');
+      }
+      const data = await readMem(addr, length);
+      if (status?.session) {
+        const after = await debugServer!.getStatus();
+        if (after.session !== status.session || after.generation !== status.generation ||
+            after.epoch !== status.epoch || !after.quiescent || !status.quiescent)
+          throw new Error('Memory diff read crossed an unverified VM boundary');
+      }
       if (!memSnapshots.has(key)) {
-        memSnapshots.set(key, { addr, data });
+        memSnapshots.set(key, { identity, data });
         return { content: [{ type: 'text' as const, text: `Snapshot "${name}" saved. Call again to diff.` }] };
       }
       const prev = memSnapshots.get(key)!;
@@ -542,7 +589,7 @@ server.tool('pcsx2_memory_diff', 'Snapshot-and-compare memory. First call = snap
       if (changes.length === 0) return { content: [{ type: 'text' as const, text: 'No changes.' }] };
       return { content: [{ type: 'text' as const, text: `${changes.length} byte(s) changed:\n${changes.join('\n')}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
@@ -550,11 +597,11 @@ server.tool('pcsx2_memory_diff', 'Snapshot-and-compare memory. First call = snap
 // ==========================================================
 server.tool('pcsx2_clear_all_breakpoints', 'Clear only this connection’s private execution breakpoints and report each removed owner.',
   {},
-  async () => {
+  exclusive(async () => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try { const cleanup = await debugServer!.clearAllBreakpoints(); return { content: [{ type: 'text' as const, text: JSON.stringify(cleanup) }] }; }
     catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================
@@ -562,7 +609,7 @@ server.tool('pcsx2_clear_all_breakpoints', 'Clear only this connection’s priva
 // ==========================================================
 server.tool('ps2recomp_lookup_function', 'Search PS2Recomp project for functions by address or name.',
   { query: z.string() },
-  async ({ query }) => {
+  exclusive(async ({ query }) => {
     try {
       const results: string[] = [];
       const overDir = path.join(PS2RECOMP_ROOT, 'ps2xRuntime', 'src', 'lib', 'overrides');
@@ -589,12 +636,12 @@ server.tool('ps2recomp_lookup_function', 'Search PS2Recomp project for functions
       }
       return { content: [{ type: 'text' as const, text: results.length > 0 ? results.join('\n') : `No results for "${query}"` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 server.tool('ps2recomp_list_overrides', 'List all PS2Recomp function overrides.',
   {},
-  async () => {
+  exclusive(async () => {
     try {
       const dir = path.join(PS2RECOMP_ROOT, 'ps2xRuntime', 'src', 'lib', 'overrides');
       if (!fs.existsSync(dir)) return { content: [{ type: 'text' as const, text: 'Override dir not found' }], isError: true };
@@ -602,7 +649,7 @@ server.tool('ps2recomp_list_overrides', 'List all PS2Recomp function overrides.'
       const lines = files.map(f => { const m = f.match(/0x([0-9a-fA-F]+)/); return `  ${m ? '0x' + m[1] : '?'.padEnd(12)} ${f}`; });
       return { content: [{ type: 'text' as const, text: `${files.length} overrides:\n${lines.join('\n')}` }] };
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
-  }
+  })
 );
 
 // ==========================================================

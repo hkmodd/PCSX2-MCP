@@ -18,6 +18,7 @@
  */
 
 import { parseStatus, parseOwner, parseCleanup } from './debug-contract.js';
+import { z } from 'zod';
 import { RequestStream } from './request-stream.js';
 
 export interface DebugRegister {
@@ -83,12 +84,18 @@ export interface EvalResult {
 
 type CpuTarget = 'ee' | 'iop';
 
+const pcHex = z.string().regex(/^0x[0-9a-f]{8}$/i);
+const stepReply = z.object({
+  ok:z.literal(true), old_pc:pcHex, new_pc:pcHex, opcode:pcHex, disasm:z.string(),
+}).passthrough();
+
 export class DebugServerClient {
   private stream?: RequestStream;
   private exactOwnership = false;
   private sequence = 0;
   private correlated = false;
-  constructor(private host = '127.0.0.1', private port = 21512, private timeout = 10000) {}
+  constructor(private host = '127.0.0.1', private port = 21512, private timeout = 10000,
+              private readonly selection?: {session:string; generation:string}) {}
 
   async connect() {
     this.disconnect();
@@ -105,6 +112,10 @@ export class DebugServerClient {
     if (!this.stream) throw new Error('DebugServer disconnected');
     const id = ++this.sequence;
     const mutation = /^(write_|set_|clear_|remove_|resume$|pause$|step)/.test(cmd.cmd);
+    if (this.selection && cmd.cmd !== 'status') {
+      if (!this.exactOwnership) throw new Error('Selected VM handshake required');
+      cmd = {...cmd, expected_session:this.selection.session, expected_generation:this.selection.generation};
+    }
     return this.stream.request(Buffer.from(JSON.stringify({...cmd, id}) + '\n'), data => {
       const reply = JSON.parse(data.toString('utf8'));
       if (typeof reply?.ok !== 'boolean' || ((this.correlated || reply.id !== undefined) && reply.id !== id))
@@ -125,6 +136,12 @@ export class DebugServerClient {
     const resp = await this.send({ cmd: 'status', cpu }, reply => ({ok:true, data:parseStatus(reply.data)}));
     if (!resp.ok) throw new Error(resp.error);
     if (this.stream !== stream) throw new Error('Connection changed during status');
+    if (this.selection && (resp.data.session !== this.selection.session ||
+        resp.data.generation !== this.selection.generation || resp.data.session_guard !== true ||
+        resp.data.ownership !== 'exact')) {
+      this.disconnect();
+      throw new Error('Selected VM identity or native guard capability mismatch');
+    }
     this.exactOwnership = resp.data.ownership === 'exact';
     return resp.data;
   }
@@ -163,6 +180,8 @@ export class DebugServerClient {
   async readMemory(address: string, length: number, cpu: CpuTarget = 'ee'): Promise<string> {
     const resp = await this.send({ cmd: 'read_memory', cpu, address, length });
     if (!resp.ok) throw new Error(resp.error);
+    if (typeof resp.hex !== 'string' || resp.hex.length !== length * 2 || /[^a-f0-9]/i.test(resp.hex))
+      throw new Error('Invalid native memory read length or hex');
     return resp.hex;
   }
 
@@ -174,7 +193,10 @@ export class DebugServerClient {
 
   /** Write memory from hex string */
   async writeMemory(address: string, data: string, cpu: CpuTarget = 'ee'): Promise<number> {
-    const resp = await this.send({ cmd: 'write_memory', cpu, address, data });
+    const resp = await this.send({ cmd: 'write_memory', cpu, address, data }, reply => {
+      if (reply.written !== data.length / 2) throw new Error('Incomplete native write receipt');
+      return reply;
+    });
     if (!resp.ok) throw new Error(resp.error);
     return resp.written;
   }
@@ -273,7 +295,7 @@ export class DebugServerClient {
   // ===== Execution Control =====
 
   async pause(cpu: CpuTarget = 'ee'): Promise<string> {
-    const resp = await this.send({ cmd: 'pause', cpu });
+    const resp = await this.send({ cmd: 'pause', cpu }, r => ({ok:true, pc:pcHex.parse(r.pc)}));
     if (!resp.ok) throw new Error(resp.error);
     return resp.pc;
   }
@@ -295,18 +317,29 @@ export class DebugServerClient {
     return reply.data;
   }
 
+  private async runStep(cmd: 'step' | 'step_over', cpu: CpuTarget) {
+    const reply = await this.send({cmd, cpu}, result => {
+      // The historical server omits opcode from step_over.
+      if (!this.exactOwnership && cmd === 'step_over')
+        return stepReply.partial({opcode:true}).parse(result);
+      const step = stepReply.parse(result);
+      if (this.exactOwnership && (result.event?.reason !== 'step_complete' ||
+          result.event.pc !== step.new_pc))
+        throw new Error('Unverified step boundary');
+      return step;
+    });
+    if (!reply.ok) throw new Error(reply.error);
+    return reply;
+  }
+
   /** Single-step one instruction (delay slot aware) */
   async step(cpu: CpuTarget = 'ee'): Promise<StepResult> {
-    const resp = await this.send({ cmd: 'step', cpu });
-    if (!resp.ok) throw new Error(resp.error);
-    return resp;
+    return this.runStep('step', cpu);
   }
 
   /** Step over a JAL/JALR — effectively "next" */
   async stepOver(cpu: CpuTarget = 'ee'): Promise<StepResult> {
-    const resp = await this.send({ cmd: 'step_over', cpu });
-    if (!resp.ok) throw new Error(resp.error);
-    return resp;
+    return this.runStep('step_over', cpu);
   }
 
   // ===== Thread/Module Info =====

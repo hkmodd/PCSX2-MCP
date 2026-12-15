@@ -75,8 +75,20 @@ export class PineClient {
     const op = payload[0];
     const mutation = (op >= PineCmd.MsgWrite8 && op <= PineCmd.MsgWrite64) ||
       op === PineCmd.MsgSaveState || op === PineCmd.MsgLoadState;
-    const reply = await this.stream.request(Buffer.concat([header,payload]), data => data.subarray(4),
-      mutation ? 'PINE command ' + op : undefined);
+    const reply = await this.stream.request(Buffer.concat([header,payload]), frame => {
+      const data = frame.subarray(4);
+      if (data[0] === 0xff && data.length === 1) return data;
+      if (data[0] !== 0) throw new Error('Invalid PINE result code');
+      if (mutation || op <= PineCmd.MsgRead64 || op === PineCmd.MsgStatus) {
+        const size = mutation ? 0 : op === PineCmd.MsgStatus ? 4 : 2 ** op;
+        if (data.length !== 1 + size) throw new Error('Invalid PINE payload length');
+        if (op === PineCmd.MsgStatus && data.readUInt32LE(1) > EmuStatus.Shutdown)
+          throw new Error('Invalid PINE VM state');
+      } else if (data.length < 6 || data.readUInt32LE(1) !== data.length - 5 || data.at(-1) !== 0) {
+        throw new Error('Invalid PINE string reply');
+      }
+      return data;
+    }, mutation ? 'PINE command ' + op : undefined);
     if (reply[0] !== 0) throw new Error('PINE command rejected: ' + reply[0]);
     return reply;
   }
@@ -153,13 +165,7 @@ export class PineClient {
   private async getString(cmd: PineCmd): Promise<string> {
     const buf = Buffer.alloc(1); buf[0] = cmd;
     const r = await this.sendCommand(buf);
-    // r[0] = result code (already validated as 0x00 by sendCommand)
-    // r[1..4] = string length (uint32 LE, includes null terminator)
-    // r[5..] = string data
-    if (r.length < 5) return '';
-    const strLen = r.readUInt32LE(1);
-    if (strLen <= 0 || r.length < 5 + strLen) return '';
-    return r.subarray(5, 5 + strLen).toString('utf8').replace(/\0/g, '');
+    return r.subarray(5, -1).toString('utf8');
   }
 
   async getTitle(): Promise<string> { return this.getString(PineCmd.MsgTitle); }
