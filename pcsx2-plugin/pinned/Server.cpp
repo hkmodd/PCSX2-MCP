@@ -298,7 +298,7 @@ public:
                 {"pc_valid", verified}, {"pc_fresh", verified},
                 {"session", session}, {"generation", QString::number(generation)},
                 {"epoch", QString::number(MCPHooks::epoch.load())},
-                {"ownership", "exact"}, {"active_operation", QJsonValue::Null}};
+                {"ownership", "exact"}, {"session_guard", true}, {"active_operation", QJsonValue::Null}};
     if (run)
       data["active_operation"] = Object{{"type", run->step ? "step" : "resume"},
                                         {"request_id", run->request}};
@@ -315,6 +315,11 @@ public:
     const bool paused = state == VMState::Paused;
     if (cmd == "status")
       return status(true);
+    if (q.contains("expected_session") || q.contains("expected_generation")) {
+      if (q.value("expected_session") != session ||
+          q.value("expected_generation") != QString::number(generation))
+        return error("selected VM session or generation changed");
+    }
     if (cmd == "get_stop_event")
       return Object{{"ok", true}, {"event", last}};
     if (cmd == "pause" && !VMManager::HasValidVM())
