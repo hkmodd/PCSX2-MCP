@@ -43,6 +43,8 @@
 | `ps2recomp_lookup_function` | L with project root | Matching override filenames/functions and TOML excerpts or no results | Reads host files | OFFLINE PASS R. No guest needed. | UNTESTED in Gate A — host-only, OFFLINE PASS above. |
 | `ps2recomp_list_overrides` | L with override directory | Sorted address/filename rows or directory error | Reads host files | OFFLINE PASS R. No guest needed. | UNTESTED in Gate A — host-only, OFFLINE PASS above. |
 
+**Gate B.** All guest execution-control cases remain UNTESTED. The operator stopped before boot. The [offline preflight](gate-b-preflight.md) records the verified binaries and regression results. The [revised campaign](disposable-validation.md) awaits separate approval.
+
 ## Source findings and implementation order
 
 1. **Connection and selection.** The socket layer serializes individual frames. The MCP layer now refuses concurrent whole-tool calls before dispatch, including reconnect during multi-request work. A lost native connection no longer silently reroutes memory work to PINE. The opt-in selected adapter checks a fixed process session/generation and requires the server's command-dispatch guard. Only native mode is available in that adapter. See the [operator handoff](full-feature-campaign.md).
