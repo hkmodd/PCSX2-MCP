@@ -27,7 +27,7 @@ args = ["/absolute/path/PCSX2-MCP/pcsx2-mcp-server/dist/index.js"]
 PS2RECOMP_ROOT = "/absolute/path/to/PS2Recomp"
 ```
 
-The optional project root works with spaces and native Windows paths. Start a new Codex session, check `codex mcp list`, then call `pcsx2_connect`. For stock PINE choose `{"mode":"pine","pine_port":28119,"pine_endpoint":"/absolute/short/socket/path"}`. For the patched debugger choose `{"mode":"debug","debug_port":21519}`. Select `auto` with both overrides only when both listeners belong to the same PID. A successful stdio handshake alone establishes no emulator connection.
+Alternatively run `codex mcp add pcsx2 --env "PS2RECOMP_ROOT=/absolute/path/to/PS2Recomp" -- "$(command -v node)" "$REPO/pcsx2-mcp-server/dist/index.js"` in place of editing TOML. The optional project root works with spaces and native Windows paths. Start a new Codex session, check `codex mcp list`, then call `pcsx2_connect`. For stock PINE choose `{"mode":"pine","pine_port":28119,"pine_endpoint":"/absolute/short/socket/path"}`. For the patched debugger choose `{"mode":"debug","debug_port":21519}`. Select `auto` with both overrides only when both listeners belong to the same PID. A successful stdio handshake alone establishes no emulator connection.
 
 ## Build the pinned native app
 
