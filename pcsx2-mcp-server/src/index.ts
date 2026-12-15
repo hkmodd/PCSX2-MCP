@@ -26,7 +26,7 @@ import * as path from 'node:path';
 let debugServer: DebugServerClient | null = null;
 let pine: PineClient | null = null;
 const memSnapshots = new Map<string, { addr: number; data: Buffer }>();
-const PS2RECOMP_ROOT = process.env.PS2RECOMP_ROOT || 'E:\\Programmi VARI\\PROGETTI\\PS2Recomp';
+const PS2RECOMP_ROOT = process.env.PS2RECOMP_ROOT || (process.platform !== 'win32' ? process.cwd() : 'E:\\Programmi VARI\\PROGETTI\\PS2Recomp');
 
 // ===== Helpers =====
 function parseAddr(s: string): number { return parseInt(s.replace(/^0x/i, ''), 16); }
@@ -74,6 +74,10 @@ server.tool('pcsx2_connect',
   'Connect to PCSX2. Tries DebugServer (21512), then Pine (28011). DebugServer gives FULL access (128-bit regs, expressions, conditional BP, native disasm). Pine gives memory + game info.',
   { debug_port: z.number().default(21512).describe('DebugServer port'), pine_endpoint: z.string().optional().describe('Absolute Unix socket path or tcp://host:port'), pine_port: z.number().default(28011).describe('Pine IPC port'), mode: z.enum(['auto', 'debug', 'pine']).default('auto') },
   async ({ debug_port, pine_port, pine_endpoint, mode }) => {
+    debugServer?.disconnect();
+    pine?.disconnect();
+    debugServer = null;
+    pine = null;
     const results: string[] = [];
     // Try DebugServer
     if (mode === 'auto' || mode === 'debug') {
@@ -84,6 +88,7 @@ server.tool('pcsx2_connect',
         results.push(`✅ DebugServer: connected (PC=0x${st.pc}, paused=${st.paused})`);
         results.push('   → 128-bit registers, native disasm, expressions, conditional BP, step-over, threads');
       } catch (e: any) {
+        debugServer?.disconnect();
         debugServer = null;
         results.push(`❌ DebugServer (port ${debug_port}): ${e.message}`);
       }
@@ -97,6 +102,7 @@ server.tool('pcsx2_connect',
         const title = await pine.getTitle();
         results.push(`✅ Pine IPC: connected (${title}, ${endpointName(endpoint)})`);
       } catch (e: any) {
+        pine?.disconnect();
         pine = null;
         results.push(`❌ Pine: ${e.message}`);
       }

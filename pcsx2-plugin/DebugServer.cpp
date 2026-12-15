@@ -863,7 +863,11 @@ namespace DebugServer
 			j.endObject();
 		}
 
-		return j.str();
+		auto response = j.str();
+		const auto id = params.find("id");
+		if (id != params.end() && id->second.type == JsonValue::NUMBER)
+			response.insert(1, "\"id\":" + std::to_string(id->second.numVal) + ",");
+		return response;
 	}
 
 	// ============================================================
@@ -902,7 +906,23 @@ namespace DebugServer
 				std::string response = handleCommand(line);
 				response += "\n";
 
-				send(clientSock, response.c_str(), (int)response.size(), 0);
+				size_t sent = 0;
+				while (sent < response.size())
+				{
+					const int n = send(clientSock, response.data() + sent, static_cast<int>(response.size() - sent),
+#ifdef MSG_NOSIGNAL
+						MSG_NOSIGNAL
+#else
+						0
+#endif
+					);
+					if (n <= 0)
+					{
+						CLOSE_SOCKET(clientSock);
+						return;
+					}
+					sent += static_cast<size_t>(n);
+				}
 			}
 		}
 
@@ -966,6 +986,10 @@ namespace DebugServer
 			socket_t clientSock = accept(s_listenSocket, nullptr, nullptr);
 			if (clientSock == SOCKET_INVALID) continue;
 
+			#ifdef __APPLE__
+			int noSigPipe = 1;
+			setsockopt(clientSock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
+#endif
 			fprintf(stderr, "[DebugServer] Client connected\n");
 
 			// Handle client in a new thread
