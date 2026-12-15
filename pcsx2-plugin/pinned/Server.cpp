@@ -6,6 +6,7 @@
 #include "Control.h"
 #include "DebugTools/MIPSAnalyst.h"
 #include "Hooks.h"
+#include "Hex.h"
 #include "OwnedTargets.h"
 #include "R5900.h"
 #include "Step.h"
@@ -224,6 +225,7 @@ public:
     last = {{"sequence", QString::number(++sequence)},
             {"session", session},
             {"generation", QString::number(generation)},
+            {"epoch", QString::number(MCPHooks::epoch.load())},
             {"reason", reason},
             {"pc", hex(pc)},
             {"cycles", QString::number(cpuRegs.cycle)},
@@ -354,6 +356,7 @@ public:
                   {"pc", hex(r5900Debug.getPC())},
                   {"cycles", QString::number(cpuRegs.cycle)},
                   {"session", session},
+                  {"epoch", QString::number(MCPHooks::epoch.load())},
                   {"generation", QString::number(generation)}};
       auto ranges = q.value("ranges");
       QJsonArray memory;
@@ -444,7 +447,8 @@ public:
     if (cmd == "pause")
       return Object{{"ok", true}, {"pc", hex(cpu->getPC())}};
     if (cmd == "read_registers" || cmd == "write_register") {
-      if (q.contains("category") && !q.value("category").isDouble())
+      if (q.contains("category") && (!q.value("category").isDouble() ||
+          q.value("category").toDouble() != q.value("category").toInt()))
         return error("invalid register category");
       const auto cat =
           q.value("category").toInt(cmd == "read_registers" ? -1 : 0);
@@ -455,6 +459,11 @@ public:
         auto i = q.value("index").toInt(-1);
         if (i < 0 || i >= cpu->getRegisterCount(cat))
           return error("invalid register index");
+        const auto width = cat == 0 && i == 32 ? 32 : cpu->getRegisterSize(cat);
+        if (!fitsRegister(q.value("value").toString().toStdString(), width))
+          return error("invalid register hex value or width");
+        if (i == 0 && (cat == 0 || (name == "ee" && (cat == 4 || cat == 5))))
+          return error("constant register");
       }
     }
     if (cmd == "write_register" &&
@@ -471,6 +480,12 @@ public:
         cmd == "read_string" || cmd == "is_valid_address") {
       if (!address(q, "address"))
         return error("invalid address");
+    }
+    if (cmd == "write_memory") {
+      const auto bytes = q.value("data").toString().toStdString();
+      if (!hexDigits(bytes) || bytes.size() % 2 ||
+          quint64(*address(q, "address")) + bytes.size() / 2 > (quint64(1) << 32))
+        return error("invalid memory write payload or range");
     }
     return legacy(q);
   }
