@@ -85,8 +85,7 @@ server.tool('pcsx2_connect',
         debugServer = new DebugServerClient('127.0.0.1', debug_port);
         await debugServer.connect();
         const st = await debugServer.getStatus();
-        results.push(`✅ DebugServer: connected (PC=0x${st.pc}, paused=${st.paused})`);
-        results.push('   → 128-bit registers, native disasm, expressions, conditional BP, step-over, threads');
+        results.push('DebugServer connected: ' + JSON.stringify(st));
       } catch (e: any) {
         debugServer?.disconnect();
         debugServer = null;
@@ -112,7 +111,7 @@ server.tool('pcsx2_connect',
       results.push('For DebugServer: patch PCSX2 with pcsx2-plugin/DebugServer.cpp');
       results.push('For Pine: enable IPC in PCSX2 settings');
     }
-    return { content: [{ type: 'text' as const, text: results.join('\n') }] };
+    return { content: [{ type: 'text' as const, text: results.join('\n') }], isError: !hasDebug() && !hasPine() };
   }
 );
 
@@ -121,16 +120,15 @@ server.tool('pcsx2_connect',
 // ==========================================================
 server.tool('pcsx2_status', 'Get connection + emulator status.', {},
   async () => {
-    const p: string[] = [];
-    p.push(`DebugServer: ${hasDebug() ? '✅ connected' : '❌ not connected'}`);
-    p.push(`Pine IPC:    ${hasPine() ? '✅ connected' : '❌ not connected'}`);
-    if (hasDebug()) {
-      try { const s = await debugServer!.getStatus(); p.push(`EE PC: ${s.pc} | Paused: ${s.paused} | Cycles: ${s.cycles}`); } catch {}
+    try {
+      if (debugServer && !hasDebug()) throw new Error('DebugServer disconnected; reconnect explicitly');
+      if (!hasDebug() && !hasPine()) throw new Error('No connection; call pcsx2_connect');
+      const debug = hasDebug() ? await debugServer!.getStatus() : null;
+      const game = hasPine() ? {title: await pine!.getTitle(), id: await pine!.getID()} : null;
+      return {content:[{type:'text' as const, text:JSON.stringify({debug, pine:game})}]};
+    } catch (e: any) {
+      return {isError:true, content:[{type:'text' as const, text:e.message}]};
     }
-    if (hasPine()) {
-      try { const t = await pine!.getTitle(); const id = await pine!.getID(); p.push(`Game: ${t} (${id})`); } catch {}
-    }
-    return { content: [{ type: 'text' as const, text: p.join('\n') }] };
   }
 );
 
@@ -274,19 +272,17 @@ server.tool('pcsx2_set_breakpoint', 'Set a breakpoint at an address. Supports co
   async ({ address, condition, description, temporary }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
     try {
-      await debugServer!.setBreakpoint(address, { condition, description, temporary });
-      let msg = `Breakpoint set at ${address}`;
-      if (condition) msg += ` [condition: ${condition}]`;
-      return { content: [{ type: 'text' as const, text: msg }] };
+      const row = await debugServer!.setBreakpoint(address, {condition, description, temporary});
+      return {content:[{type:'text' as const, text:JSON.stringify(row)}]};
     } catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
   }
 );
 
-server.tool('pcsx2_remove_breakpoint', 'Remove a breakpoint.',
-  { address: z.string() },
-  async ({ address }) => {
+server.tool('pcsx2_remove_breakpoint', 'Remove a private breakpoint by exact address and owner.',
+  { address: z.string(), owner: z.string().uuid() },
+  async ({ address, owner }) => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
-    try { await debugServer!.removeBreakpoint(address); return { content: [{ type: 'text' as const, text: `Breakpoint removed at ${address}` }] }; }
+    try { const row = await debugServer!.removeBreakpoint(address, owner); return { content: [{ type: 'text' as const, text: JSON.stringify(row) }] }; }
     catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
   }
 );
@@ -300,6 +296,8 @@ server.tool('pcsx2_list_breakpoints', 'List all breakpoints with their condition
       if (bps.length === 0) return { content: [{ type: 'text' as const, text: 'No breakpoints set.' }] };
       const lines = bps.map(bp => {
         let s = `${bp.address} ${bp.enabled ? '✅' : '❌'}`;
+        if (bp.kind) s += ' ' + bp.kind;
+        if (bp.owner) s += ' owner=' + bp.owner;
         if (bp.has_condition) s += ` [cond: ${bp.condition}]`;
         if (bp.description) s += ` — ${bp.description}`;
         if (bp.temporary) s += ' (temp)';
@@ -550,11 +548,11 @@ server.tool('pcsx2_memory_diff', 'Snapshot-and-compare memory. First call = snap
 // ==========================================================
 //  TOOL: pcsx2_clear_all_breakpoints
 // ==========================================================
-server.tool('pcsx2_clear_all_breakpoints', 'Clear ALL breakpoints and watchpoints.',
+server.tool('pcsx2_clear_all_breakpoints', 'Clear only this connection’s private execution breakpoints and report each removed owner.',
   {},
   async () => {
     if (!hasDebug()) return { content: [{ type: 'text' as const, text: 'Error: DebugServer not connected.' }], isError: true };
-    try { await debugServer!.clearAllBreakpoints(); return { content: [{ type: 'text' as const, text: 'All breakpoints and watchpoints cleared.' }] }; }
+    try { const cleanup = await debugServer!.clearAllBreakpoints(); return { content: [{ type: 'text' as const, text: JSON.stringify(cleanup) }] }; }
     catch (e: any) { return { content: [{ type: 'text' as const, text: `Error: ${e.message}` }], isError: true }; }
   }
 );

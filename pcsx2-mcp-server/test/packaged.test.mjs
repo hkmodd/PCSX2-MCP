@@ -13,6 +13,11 @@ test('packaged diagnostic reports no VM and rejects guest operations', {skip:!pr
   const client=new DebugServerClient('127.0.0.1',Number(line));
   await client.connect();t.after(()=>client.disconnect());
   const first=await client.getStatus();assert.equal(first.quiescent,false);assert.equal(first.alive,false);
+  assert.equal(first.state,'shutdown');
+  assert.match(first.session,/^[a-f0-9-]{36}$/);
+  assert.equal(first.generation,'0'); assert.equal(first.epoch,'0');
+  assert.equal(first.pc_fresh,false); assert.equal(first.pc_valid,false);
+  assert.equal(first.active_operation,null); assert.equal(first.ownership,'exact');
   assert.equal(first.pc,undefined);assert.deepEqual(await client.stopEvent(),{});
   for(const action of [()=>client.readRegisters(),()=>client.step(),()=>client.snapshot([]),()=>client.pause()])
     await assert.rejects(action,/paused CPU boundary required|no VM/);

@@ -37,6 +37,21 @@ replace(interp,'while (true)\n\t\t\t\texecI();','while (true)\n\t\t\t{\n\t\t\t\t
 replace(interp,'CBreakPoints::SetBreakpointTriggered(true, BREAKPOINT_EE);','if (MCPHooks::guestHit) MCPHooks::guestHit(memcheck);\n\tCBreakPoints::SetBreakpointTriggered(true, BREAKPOINT_EE);')
 vm='pcsx2/VMManager.cpp'
 replace(vm,'#include "VMManager.h"', '#include "MCPHooks.h"\n#include "VMManager.h"')
+# Instrument all state publications in the pinned VMManager, including startup
+# and failed initialization, which bypass SetState.
+vm_file = root/vm
+vm_source = vm_file.read_text()
+if vm_source.count('s_state.store(') != 8:
+    sys.exit('Unexpected VM state publications')
+vm_file.write_text(vm_source.replace('s_state.store(', 'PublishMCPState('))
+declaration = 'static std::atomic<VMState> s_state{VMState::Shutdown};'
+replace(vm, declaration, declaration + """
+static void PublishMCPState(VMState state, std::memory_order order)
+{
+    s_state.store(state, order);
+    ++MCPHooks::epoch;
+}
+""")
 for sig in ['void VMManager::Shutdown(bool save_resume_state)','void VMManager::Reset()','bool VMManager::DoLoadState(const char* filename, Error* error)','void VMManager::Internal::ELFLoadingOnCPUThread(std::string elf_path)']:
     replace(vm,sig+'\n{',sig+'\n{\n\tif (MCPHooks::invalidate) MCPHooks::invalidate();')
 with (root/'pcsx2-qt/CMakeLists.txt').open('a') as f:

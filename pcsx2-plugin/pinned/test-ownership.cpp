@@ -10,10 +10,10 @@ int main() {
   std::map<unsigned, Target> gui{{4, {"gui"}}};
   assert(rows.emplace(4, Target{"first"}).second);
   assert(!rows.emplace(4, Target{"duplicate"}).second);
-  assert(!rows.remove(4, "other", true));
-  assert(rows.remove(4, "first", true));
+  assert(!rows.remove(4, "other"));
+  assert(rows.remove(4, "first"));
   rows.emplace(4, Target{"second"});
-  assert(!rows.remove(4, "first", true));
+  assert(!rows.remove(4, "first"));
   rows.clear();
-  assert(gui.at(4).owner == "gui" && !rows.remove(4, "", false));
+  assert(gui.at(4).owner == "gui" && !rows.remove(4, ""));
 }

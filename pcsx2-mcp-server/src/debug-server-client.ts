@@ -17,6 +17,7 @@
  * Response: {"ok":true, ...}\n
  */
 
+import { parseStatus, parseOwner, parseCleanup } from './debug-contract.js';
 import { RequestStream } from './request-stream.js';
 
 export interface DebugRegister {
@@ -40,6 +41,8 @@ export interface DisasmInstruction {
 
 export interface BreakpointInfo {
   address: string;
+  kind?: 'gui' | 'mcp';
+  owner?: string;
   enabled: boolean;
   temporary: boolean;
   stepping: boolean;
@@ -82,12 +85,14 @@ type CpuTarget = 'ee' | 'iop';
 
 export class DebugServerClient {
   private stream?: RequestStream;
+  private exactOwnership = false;
   private sequence = 0;
   private correlated = false;
   constructor(private host = '127.0.0.1', private port = 21512, private timeout = 10000) {}
 
   async connect() {
     this.disconnect();
+    this.exactOwnership = false;
     this.correlated = false;
     this.stream = new RequestStream({host:this.host, port:this.port}, data => {
       const newline = data.indexOf(10);
@@ -96,7 +101,7 @@ export class DebugServerClient {
     await this.stream.open();
   }
 
-  private send(cmd: Record<string, any>): Promise<any> {
+  private send(cmd: Record<string, any>, validate?: (reply: any) => unknown): Promise<any> {
     if (!this.stream) throw new Error('DebugServer disconnected');
     const id = ++this.sequence;
     const mutation = /^(write_|set_|clear_|remove_|resume$|pause$|step)/.test(cmd.cmd);
@@ -105,6 +110,7 @@ export class DebugServerClient {
       if (typeof reply?.ok !== 'boolean' || ((this.correlated || reply.id !== undefined) && reply.id !== id))
         throw new Error('Invalid DebugServer response or correlation ID');
       if (reply.id === id) this.correlated = true;
+      if (reply.ok && validate) return validate(reply);
       return reply;
     }, mutation ? cmd.cmd : undefined);
   }
@@ -114,10 +120,18 @@ export class DebugServerClient {
 
   // ===== Status =====
 
-  async getStatus(cpu: CpuTarget = 'ee'): Promise<{ alive: boolean; paused: boolean; pc: string; cycles: number }> {
-    const resp = await this.send({ cmd: 'status', cpu });
+  async getStatus(cpu: CpuTarget = 'ee') {
+    const stream = this.stream;
+    const resp = await this.send({ cmd: 'status', cpu }, reply => ({ok:true, data:parseStatus(reply.data)}));
     if (!resp.ok) throw new Error(resp.error);
+    if (this.stream !== stream) throw new Error('Connection changed during status');
+    this.exactOwnership = resp.data.ownership === 'exact';
     return resp.data;
+  }
+
+  private requireOwnership() {
+    if (!this.isConnected() || !this.exactOwnership)
+      throw new Error('Exact ownership requires a status handshake with the pinned DebugServer');
   }
 
   // ===== Registers =====
@@ -199,21 +213,21 @@ export class DebugServerClient {
   // ===== Breakpoints =====
 
   /** Set a breakpoint (optionally with condition expression and description) */
-  async setBreakpoint(address: string, options?: { condition?: string; description?: string; temporary?: boolean; cpu?: CpuTarget }): Promise<void> {
-    const resp = await this.send({
-      cmd: 'set_breakpoint',
-      cpu: options?.cpu || 'ee',
-      address,
-      condition: options?.condition,
-      description: options?.description,
-      temporary: options?.temporary ?? false,
-    });
+  async setBreakpoint(address: string, options?: { condition?: string; description?: string; temporary?: boolean; cpu?: CpuTarget }) {
+    this.requireOwnership();
+    const resp = await this.send({cmd:'set_breakpoint', cpu:'ee', ...options, address},
+      reply => ({ok:true, row:parseOwner(reply, address)}));
     if (!resp.ok) throw new Error(resp.error);
+    return resp.row;
   }
 
-  async removeBreakpoint(address: string, cpu: CpuTarget = 'ee'): Promise<void> {
-    const resp = await this.send({ cmd: 'remove_breakpoint', cpu, address });
+  async removeBreakpoint(address: string, owner: string, cpu: CpuTarget = 'ee') {
+    this.requireOwnership();
+    if (!owner) throw new Error('Exact breakpoint owner required');
+    const resp = await this.send({cmd:'remove_breakpoint', cpu, address, owner},
+      reply => ({ok:true, row:parseOwner(reply, address, owner)}));
     if (!resp.ok) throw new Error(resp.error);
+    return resp.row;
   }
 
   async listBreakpoints(cpu: CpuTarget = 'ee'): Promise<BreakpointInfo[]> {
@@ -318,8 +332,11 @@ export class DebugServerClient {
 
   // ===== Bulk Operations =====
 
-  async clearAllBreakpoints(): Promise<void> {
-    const resp = await this.send({ cmd: 'clear_breakpoints' });
+  async clearAllBreakpoints() {
+    this.requireOwnership();
+    const resp = await this.send({cmd:'clear_breakpoints', scope:'private'},
+      reply => ({ok:true, cleanup:parseCleanup(reply)}));
     if (!resp.ok) throw new Error(resp.error);
+    return resp.cleanup;
   }
 }

@@ -597,7 +597,14 @@ namespace DebugServer
 			j.key("breakpoints"); j.startArray();
 			for (const auto& bp : bps)
 			{
-				j.startObject();
+				#ifdef PCSX2_MCP_PINNED
+                if (bp.cpu != getBpCpu(cpuName))
+                    continue;
+                #endif
+                j.startObject();
+                #ifdef PCSX2_MCP_PINNED
+                j.kv("kind", std::string("gui"));
+                #endif
 				j.key("address"); j.valHex32(bp.addr);
 				j.kv("enabled", bp.enabled);
 				j.kv("temporary", bp.temporary);

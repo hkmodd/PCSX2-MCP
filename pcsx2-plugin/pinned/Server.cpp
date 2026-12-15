@@ -61,6 +61,7 @@ public:
 
   void invalidate() {
     ++generation;
+    ++MCPHooks::epoch;
     if (run && run->step)
       send(error("VM lifecycle changed"), run->request);
     run.reset();
@@ -120,7 +121,13 @@ public:
           peer->abort();
           return;
         }
-        queue.push_back(doc.object());
+        auto q = doc.object();
+        // Transitional metadata is safe here. A paused PC is sampled only
+        // after returning to service() outside VMManager::Execute().
+        if (q.value("cmd") == "status" && VMManager::GetState() != VMState::Paused)
+          send(status(false), q.value("id"));
+        else
+          queue.push_back(q);
       }
       wake();
     });
@@ -153,7 +160,7 @@ public:
       return true;
     auto it = targets.find(pc);
     if (it != targets.end() &&
-        CBreakPoints::IsAddressBreakPoint(BREAKPOINT_EE, pc)) {
+        CBreakPoints::IsAddressBreakPoint(BREAKPOINT_EE, pc, nullptr)) {
       pendingReason = "ownership_collision";
       return true;
     }
@@ -224,6 +231,7 @@ public:
     auto it = targets.find(pc);
     if (reason == "owned_breakpoint" && it != targets.end()) {
       last["owner"] = it->second.owner;
+      last["cleanup"] = it->second.temporary ? "removed_owned_target" : "retained_owned_target";
       if (it->second.temporary)
         targets.erase(it);
     }
@@ -264,22 +272,41 @@ public:
     return {};
   }
 
+  Object status(bool atOuterBoundary) const {
+    const auto state = VMManager::GetState();
+    const char *phase = "unknown";
+    switch (state) {
+    case VMState::Initializing: phase = "initializing"; break;
+    case VMState::Running: phase = "running"; break;
+    case VMState::Paused: phase = "paused"; break;
+    case VMState::Resetting: phase = "resetting"; break;
+    case VMState::Stopping: phase = "stopping"; break;
+    case VMState::Shutdown: phase = "shutdown"; break;
+    }
+    const bool paused = state == VMState::Paused;
+    const bool verified = paused && atOuterBoundary;
+    Object data{{"alive", state >= VMState::Running && state <= VMState::Resetting},
+                {"state", phase}, {"paused", paused}, {"quiescent", verified},
+                {"pc_valid", verified}, {"pc_fresh", verified},
+                {"session", session}, {"generation", QString::number(generation)},
+                {"epoch", QString::number(MCPHooks::epoch.load())},
+                {"ownership", "exact"}, {"active_operation", QJsonValue::Null}};
+    if (run)
+      data["active_operation"] = Object{{"type", run->step ? "step" : "resume"},
+                                        {"request_id", run->request}};
+    if (verified) {
+      data["pc"] = hex(r5900Debug.getPC());
+      data["cycles"] = static_cast<qint64>(r5900Debug.getCycles());
+    }
+    return {{"ok", true}, {"data", data}};
+  }
+
   std::optional<Object> command(Object q) {
     auto cmd = q.value("cmd").toString();
     auto state = VMManager::GetState();
     const bool paused = state == VMState::Paused;
-    if (cmd == "status") {
-      Object data{{"alive", VMManager::HasValidVM()},
-                  {"paused", paused},
-                  {"quiescent", paused},
-                  {"session", session},
-                  {"generation", QString::number(generation)}};
-      if (paused) {
-        data["pc"] = hex(r5900Debug.getPC());
-        data["cycles"] = static_cast<qint64>(r5900Debug.getCycles());
-      }
-      return Object{{"ok", true}, {"data", data}};
-    }
+    if (cmd == "status")
+      return status(true);
     if (cmd == "get_stop_event")
       return Object{{"ok", true}, {"event", last}};
     if (cmd == "pause" && !VMManager::HasValidVM())
@@ -355,6 +382,7 @@ public:
           rows.append(Object{
               {"address", hex(pc)},
               {"owner", t.owner},
+              {"kind", "mcp"},
               {"description", t.description},
               {"temporary", t.temporary},
               {"enabled", true},
@@ -367,21 +395,27 @@ public:
       return result;
     }
     if (cmd == "clear_breakpoints") {
+      if (q.value("scope") != "private")
+        return error("private breakpoint scope required");
+      QJsonArray removed;
+      for (const auto &[pc, target] : targets)
+        removed.append(Object{{"address", hex(pc)}, {"owner", target.owner}});
       targets.clear();
-      return Object{{"ok", true}};
+      return Object{{"ok", true}, {"scope", "private"}, {"removed", removed},
+                    {"watchpoints_removed", 0}};
     }
     if (cmd == "set_breakpoint" || cmd == "remove_breakpoint") {
       auto a = address(q, "address");
       if (name != "ee" || !a || (*a & 3) || *a >= 0x02000000 || Cpu != &intCpu)
         return error("invalid EE interpreter target");
-      if (CBreakPoints::IsAddressBreakPoint(BREAKPOINT_EE, *a))
-        return error("GUI breakpoint collision");
       if (cmd == "remove_breakpoint") {
-        if (!targets.remove(*a, q.value("owner").toString(),
-                            q.contains("owner")))
-          return error("no owned breakpoint");
-        return Object{{"ok", true}};
+        const auto owner = q.value("owner").toString();
+        if (owner.isEmpty() || !targets.remove(*a, owner))
+          return error("owner missing, stale or not held by this connection");
+        return Object{{"ok", true}, {"address", hex(*a)}, {"owner", owner}};
       }
+      if (CBreakPoints::IsAddressBreakPoint(BREAKPOINT_EE, *a, nullptr))
+        return error("GUI breakpoint collision");
       bool valid = false;
       cpu->Read32(*a, &valid);
       if (!valid || *a < 4 ||
