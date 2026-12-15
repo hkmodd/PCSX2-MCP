@@ -12,8 +12,8 @@
 |---|---|---|---|---|
 | `pcsx2_connect` | D/A, P/V, auto tries both | Per-endpoint success/error lines; debug includes JSON status | Replaces clients; disconnect can cancel control and clear private targets | OFFLINE PASS F/B/D/P/K. PINE title handshake requires guest. |
 | `pcsx2_status` | D/A and/or P/V | JSON {debug,pine}; selected debug includes UUID, generation, epoch, state, active operation and PC validity | Read | OFFLINE PASS D/F/K. Real startup transitions UNTESTED. |
-| `pcsx2_read_memory` | D/Q or P/V | Address/length and hexdump, hex, little-endian u32 list or printable ASCII | Read | OFFLINE PASS F/P. P reads bytewise. |
-| `pcsx2_write_memory` | D/Q or P/V | Confirmed byte count and base | RAM or mapped device; possible partial write | OFFLINE PASS F for framing and checked hex. Hardware side effects UNTESTED. |
+| `pcsx2_read_memory` | D/Q or P/V | Address/length and hexdump, hex, little-endian u32 list or printable ASCII | Read | OFFLINE PASS F/P. P reads bytewise and can return zero for handler-backed/unmapped addresses. |
+| `pcsx2_write_memory` | D/Q or P/V | Confirmed byte count and base | Guest RAM; possible partial write | OFFLINE PASS F for framing and checked hex. Stock PINE ignores vtlb_ramWrite failure; the adapter now compares bytewise readback. Equal prior bytes cannot prove that a write occurred. |
 | `pcsx2_read_string` | D/Q or P/V | Quoted string and character count | Read | OFFLINE PASS F. Native stops at NUL/cap; PINE reads the requested range before decoding ASCII. Use ASCII fixtures. |
 | `pcsx2_read_registers` | D/Q, EE or IOP | Bank headers, names, raw 32-hex-digit patterns and optional display; PC/HI/LO | Read | OFFLINE PASS F for presentation and CPU/category dispatch. Seven actual EE banks and IOP GPR access COMPILES ONLY. |
 | `pcsx2_write_register` | D/Q, EE or IOP | Category/index and requested value | Architectural state; PC, hardware control and GS can have extra effects | OFFLINE PASS U/F for width validation and adapter dispatch. Verify actual readback. |

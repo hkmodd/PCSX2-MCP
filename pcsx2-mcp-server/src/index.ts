@@ -76,7 +76,13 @@ async function readMem(addr: number, len: number): Promise<Buffer> {
 async function writeMem(addr: number, data: Buffer): Promise<void> {
   checkRange(addr, data.length);
   if (debugServer) { await debugServer.writeMemory('0x' + addr.toString(16), data.toString('hex')); return; }
-  if (hasPine()) { await pine!.writeMemory(addr, data); return; }
+  if (hasPine()) {
+    await pine!.writeMemory(addr, data);
+    // Stock PINE acknowledges writes even when vtlb_ramWrite rejects the address.
+    const observed = await pine!.readMemory(addr, data.length);
+    if (!observed.equals(data)) throw new Error('PINE write acknowledged but readback differs; do not retry');
+    return;
+  }
   throw new Error('No connection');
 }
 

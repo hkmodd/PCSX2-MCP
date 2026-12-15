@@ -121,7 +121,7 @@ test('stdio debugger value rendering, guarded memory operations and stop reporti
 test('PINE-only stdio metadata, binary memory, queued state requests and malformed replies',async t=>{
   const memory=Buffer.from('abc\0');
   const slots=[];
-  let badRead=false;
+  let badRead=false, ignoreWrite=false;
   const {text,call,port}=await adapter(t,peer=>{
     let buffered=Buffer.alloc(0);
     peer.on('data',chunk=>{
@@ -133,7 +133,7 @@ test('PINE-only stdio metadata, binary memory, queued state requests and malform
         const op=q[0];
         let payload;
         if(op===0) payload=badRead ? Buffer.alloc(0) : Buffer.from([memory[q.readUInt32LE(1)]]);
-        else if(op===4) {memory[q.readUInt32LE(1)]=q[5];payload=Buffer.alloc(0);}
+        else if(op===4) {if(!ignoreWrite) memory[q.readUInt32LE(1)]=q[5];payload=Buffer.alloc(0);}
         else if(op===9 || op===10) { slots.push([op,q[1]]);payload=Buffer.alloc(0); }
         else if(op===15) payload=Buffer.from([1,0,0,0]);
         else {
@@ -155,6 +155,9 @@ test('PINE-only stdio metadata, binary memory, queued state requests and malform
   assert.match(await text('load_state',{slot:9}),/requested.*completion unverified/);
   assert.ok((await call('load_state',{slot:1.5})).isError);
   assert.deepEqual(slots,[[9,9],[10,9]]);
+  ignoreWrite=true;
+  const ignored=await call('write_memory',{address:'1',data:'cc'});
+  assert.ok(ignored.isError); assert.match(ignored.content[0].text,/readback differs/);
   badRead=true;
   assert.ok((await call('read_memory',{address:'0',length:1})).isError);
 });
