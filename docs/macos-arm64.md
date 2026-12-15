@@ -1,5 +1,7 @@
 # Apple Silicon operator guide
 
+For the validated executable, exact session selection and live coverage, start with the [research handoff](research-handoff.md).
+
 ## Choose the endpoint
 
 Stock PCSX2 exposes PINE for memory and game metadata. In a separate profile enable PINE IPC and choose a private slot, for example 28119. With the default slot 28011 the filename is `pcsx2.sock`. Other slots append a decimal suffix, e.g. `pcsx2.sock.28119`. macOS uses the emulator's `TMPDIR`, Linux its `XDG_RUNTIME_DIR`, with `/tmp` as fallback. Windows uses loopback TCP. Keep the entire socket pathname within 103 UTF-8 bytes on Darwin or 107 on Linux, leaving room for the terminator in `sockaddr_un.sun_path`. Give the emulator and adapter the same endpoint. An explicit `pine_endpoint` overrides `PCSX2_PINE_ENDPOINT` and automatic discovery. An override selects an existing listener.

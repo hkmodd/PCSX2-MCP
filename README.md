@@ -41,7 +41,7 @@
 
 ## macOS Apple Silicon and Linux PINE
 
-Stock PCSX2 accepts PINE connections over a local Unix socket. The experimental ARM64 Devel integration adds a loopback DebugServer on one pinned PCSX2 revision. The operator guide covers both connection modes, an isolated build, Codex stdio setup, private breakpoint ownership and the limits of the packaged diagnostic. Real guest validation is pending. [macOS setup and operator guide](docs/macos-arm64.md) · [Disposable validation plan](docs/disposable-validation.md)
+Stock PCSX2 accepts PINE connections over a local Unix socket. The experimental ARM64 Devel integration adds a loopback DebugServer on one pinned PCSX2 revision. The operator guide covers both connection modes, an isolated build, Codex stdio setup, private breakpoint ownership and the limits of the packaged diagnostic. Gate A and the corrected Gate B passed their scoped homebrew checks on the EE interpreter. Start with the [research handoff and validated executable](docs/research-handoff.md). [macOS setup and operator guide](docs/macos-arm64.md) · [Disposable validation plan](docs/disposable-validation.md)
 
 Review the [per-tool acceptance matrix](docs/feature-acceptance.md), [exact MCP discovery schemas](docs/mcp-schemas.json) and [selected-session operator guide and full guest campaign](docs/full-feature-campaign.md) before using the experimental debugger.
 
