@@ -18,6 +18,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { DebugServerClient } from './debug-server-client.js';
 import { PineClient, EmuStatus } from './pine-client.js';
+import { pineEndpoint, endpointName } from './pine-endpoint.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -25,7 +26,7 @@ import * as path from 'node:path';
 let debugServer: DebugServerClient | null = null;
 let pine: PineClient | null = null;
 const memSnapshots = new Map<string, { addr: number; data: Buffer }>();
-const PS2RECOMP_ROOT = process.env.PS2RECOMP_ROOT || 'E:\\Programmi VARI\\PROGETTI\\PS2Recomp';
+const PS2RECOMP_ROOT = process.env.PS2RECOMP_ROOT || (process.platform !== 'win32' ? process.cwd() : 'E:\\Programmi VARI\\PROGETTI\\PS2Recomp');
 
 // ===== Helpers =====
 function parseAddr(s: string): number { return parseInt(s.replace(/^0x/i, ''), 16); }
@@ -71,8 +72,12 @@ const server = new McpServer({ name: 'pcsx2-ultimate-debugger', version: '2.0.0'
 // ==========================================================
 server.tool('pcsx2_connect',
   'Connect to PCSX2. Tries DebugServer (21512), then Pine (28011). DebugServer gives FULL access (128-bit regs, expressions, conditional BP, native disasm). Pine gives memory + game info.',
-  { debug_port: z.number().default(21512).describe('DebugServer port'), pine_port: z.number().default(28011).describe('Pine IPC port'), mode: z.enum(['auto', 'debug', 'pine']).default('auto') },
-  async ({ debug_port, pine_port, mode }) => {
+  { debug_port: z.number().default(21512).describe('DebugServer port'), pine_endpoint: z.string().optional().describe('Absolute Unix socket path or tcp://host:port'), pine_port: z.number().default(28011).describe('Pine IPC port'), mode: z.enum(['auto', 'debug', 'pine']).default('auto') },
+  async ({ debug_port, pine_port, pine_endpoint, mode }) => {
+    debugServer?.disconnect();
+    pine?.disconnect();
+    debugServer = null;
+    pine = null;
     const results: string[] = [];
     // Try DebugServer
     if (mode === 'auto' || mode === 'debug') {
@@ -83,6 +88,7 @@ server.tool('pcsx2_connect',
         results.push(`✅ DebugServer: connected (PC=0x${st.pc}, paused=${st.paused})`);
         results.push('   → 128-bit registers, native disasm, expressions, conditional BP, step-over, threads');
       } catch (e: any) {
+        debugServer?.disconnect();
         debugServer = null;
         results.push(`❌ DebugServer (port ${debug_port}): ${e.message}`);
       }
@@ -90,13 +96,15 @@ server.tool('pcsx2_connect',
     // Try Pine
     if (mode === 'auto' || mode === 'pine') {
       try {
-        pine = new PineClient('127.0.0.1', pine_port);
+        const endpoint = pineEndpoint(pine_port, pine_endpoint ?? process.env.PCSX2_PINE_ENDPOINT);
+        pine = new PineClient(undefined, pine_port, endpoint);
         await pine.connect();
         const title = await pine.getTitle();
-        results.push(`✅ Pine IPC: connected (${title})`);
+        results.push(`✅ Pine IPC: connected (${title}, ${endpointName(endpoint)})`);
       } catch (e: any) {
+        pine?.disconnect();
         pine = null;
-        results.push(`❌ Pine (port ${pine_port}): ${e.message}`);
+        results.push(`❌ Pine: ${e.message}`);
       }
     }
     if (!hasDebug() && !hasPine()) {
@@ -396,6 +404,21 @@ server.tool('pcsx2_pause', 'Pause/halt the emulator. Returns current PC.',
 );
 
 // ==========================================================
+// Read-only extensions in the pinned Qt integration.
+server.tool('pcsx2_get_stop_event','Read the latest native stop record.',{}, async () => {
+  try {
+    if (!hasDebug()) throw new Error('DebugServer disconnected');
+    return {content:[{type:'text' as const,text:JSON.stringify(await debugServer!.stopEvent())}]};
+  } catch (e) {return {isError:true,content:[{type:'text' as const,text:String(e)}]};}
+});
+server.tool('pcsx2_snapshot','Capture paused EE registers and selected RAM.',{
+  ranges:z.array(z.object({address:z.string(),length:z.number().int().min(1).max(4096)})).max(16)
+}, async ({ranges}) => {
+  try {
+    if (!hasDebug()) throw new Error('DebugServer disconnected');
+    return {content:[{type:'text' as const,text:JSON.stringify(await debugServer!.snapshot(ranges))}]};
+  } catch (e) {return {isError:true,content:[{type:'text' as const,text:String(e)}]};}
+});
 //  TOOL: pcsx2_get_threads / pcsx2_get_modules
 // ==========================================================
 server.tool('pcsx2_get_threads', 'List EE/IOP BIOS threads with their status.',

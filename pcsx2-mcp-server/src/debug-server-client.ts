@@ -17,7 +17,7 @@
  * Response: {"ok":true, ...}\n
  */
 
-import * as net from 'node:net';
+import { RequestStream } from './request-stream.js';
 
 export interface DebugRegister {
   name: string;
@@ -81,107 +81,36 @@ export interface EvalResult {
 type CpuTarget = 'ee' | 'iop';
 
 export class DebugServerClient {
-  private host: string;
-  private port: number;
-  private socket: net.Socket | null = null;
-  private connected = false;
-  private responseBuffer = '';
-  private pendingResolve: ((data: any) => void) | null = null;
-  private pendingReject: ((err: Error) => void) | null = null;
+  private stream?: RequestStream;
+  private sequence = 0;
+  private correlated = false;
+  constructor(private host = '127.0.0.1', private port = 21512, private timeout = 10000) {}
 
-  constructor(host = '127.0.0.1', port = 21512) {
-    this.host = host;
-    this.port = port;
+  async connect() {
+    this.disconnect();
+    this.correlated = false;
+    this.stream = new RequestStream({host:this.host, port:this.port}, data => {
+      const newline = data.indexOf(10);
+      return newline < 0 ? undefined : newline + 1;
+    }, 1024 * 1024, this.timeout);
+    await this.stream.open();
   }
 
-  async connect(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this.socket = new net.Socket();
-      this.socket.setEncoding('utf8');
-
-      const timeout = setTimeout(() => {
-        this.socket?.destroy();
-        reject(new Error(`Connection timeout to DebugServer at ${this.host}:${this.port}`));
-      }, 3000);
-
-      this.socket.connect(this.port, this.host, () => {
-        clearTimeout(timeout);
-        this.connected = true;
-        resolve();
-      });
-
-      this.socket.on('data', (data: string) => {
-        this.responseBuffer += data;
-        this.processBuffer();
-      });
-
-      this.socket.on('error', (err) => {
-        clearTimeout(timeout);
-        this.connected = false;
-        if (this.pendingReject) {
-          this.pendingReject(err);
-          this.pendingResolve = null;
-          this.pendingReject = null;
-        } else {
-          reject(err);
-        }
-      });
-
-      this.socket.on('close', () => {
-        this.connected = false;
-      });
-    });
+  private send(cmd: Record<string, any>): Promise<any> {
+    if (!this.stream) throw new Error('DebugServer disconnected');
+    const id = ++this.sequence;
+    const mutation = /^(write_|set_|clear_|remove_|resume$|pause$|step)/.test(cmd.cmd);
+    return this.stream.request(Buffer.from(JSON.stringify({...cmd, id}) + '\n'), data => {
+      const reply = JSON.parse(data.toString('utf8'));
+      if (typeof reply?.ok !== 'boolean' || ((this.correlated || reply.id !== undefined) && reply.id !== id))
+        throw new Error('Invalid DebugServer response or correlation ID');
+      if (reply.id === id) this.correlated = true;
+      return reply;
+    }, mutation ? cmd.cmd : undefined);
   }
 
-  private processBuffer(): void {
-    const newlineIdx = this.responseBuffer.indexOf('\n');
-    if (newlineIdx < 0) return;
-
-    const line = this.responseBuffer.substring(0, newlineIdx);
-    this.responseBuffer = this.responseBuffer.substring(newlineIdx + 1);
-
-    if (this.pendingResolve) {
-      try {
-        const data = JSON.parse(line);
-        this.pendingResolve(data);
-      } catch (e) {
-        if (this.pendingReject) this.pendingReject(new Error(`Invalid JSON: ${line}`));
-      }
-      this.pendingResolve = null;
-      this.pendingReject = null;
-    }
-  }
-
-  private async send(cmd: Record<string, any>): Promise<any> {
-    if (!this.connected || !this.socket) {
-      throw new Error('Not connected to PCSX2 Debug Server');
-    }
-
-    return new Promise((resolve, reject) => {
-      this.pendingResolve = resolve;
-      this.pendingReject = reject;
-
-      const json = JSON.stringify(cmd) + '\n';
-      this.socket!.write(json);
-
-      // Timeout
-      setTimeout(() => {
-        if (this.pendingReject === reject) {
-          this.pendingResolve = null;
-          this.pendingReject = null;
-          reject(new Error(`Command timeout: ${cmd.cmd}`));
-        }
-      }, 10000);
-    });
-  }
-
-  disconnect(): void {
-    this.socket?.destroy();
-    this.socket = null;
-    this.connected = false;
-  }
-
-  isConnected(): boolean { return this.connected; }
+  disconnect() { this.stream?.close(); }
+  isConnected() { return this.stream?.connected ?? false; }
 
   // ===== Status =====
 
@@ -338,6 +267,18 @@ export class DebugServerClient {
   async resume(cpu: CpuTarget = 'ee'): Promise<void> {
     const resp = await this.send({ cmd: 'resume', cpu });
     if (!resp.ok) throw new Error(resp.error);
+  }
+
+  async stopEvent() {
+    const reply = await this.send({cmd:'get_stop_event'});
+    if (!reply.ok) throw new Error(reply.error);
+    return reply.event;
+  }
+
+  async snapshot(ranges: {address:string; length:number}[]) {
+    const reply = await this.send({cmd:'snapshot',ranges});
+    if (!reply.ok) throw new Error(reply.error);
+    return reply.data;
   }
 
   /** Single-step one instruction (delay slot aware) */
