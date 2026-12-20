@@ -19,7 +19,8 @@
  *   After the result byte: [value in LE, sized by read type]
  */
 
-import * as net from 'node:net';
+import { RequestStream } from './request-stream.js';
+import { pineEndpoint, endpointName, type PineEndpoint } from './pine-endpoint.js';
 
 // ============================================================
 //  Opcodes — MUST match PCSX2's PINE.cpp IPCCommand enum exactly
@@ -46,103 +47,50 @@ export enum PineCmd {
 export enum EmuStatus { Running = 0, Paused = 1, Shutdown = 2 }
 
 export class PineClient {
-  private host: string;
-  private port: number;
-  private socket: net.Socket | null = null;
-  private connected = false;
+  private endpoint: PineEndpoint;
+  private stream?: RequestStream;
 
-  // Command queue: Pine is sequential request/response over a single TCP socket.
-  // We MUST serialize commands to prevent response interleaving.
-  private commandQueue: Promise<any> = Promise.resolve();
-
-  constructor(host = '127.0.0.1', port = 28011) {
-    this.host = host;
-    this.port = port;
+  constructor(host?: string, port = 28011, endpoint?: PineEndpoint) {
+    this.endpoint = endpoint ?? (host === undefined ? pineEndpoint(port) : { host, port });
   }
 
   async connect(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this.socket = new net.Socket();
-      this.socket.setNoDelay(true);  // disable Nagle for low-latency IPC
-      const timeout = setTimeout(() => { this.socket?.destroy(); reject(new Error('Pine timeout')); }, 3000);
-      this.socket.connect(this.port, this.host, () => { clearTimeout(timeout); this.connected = true; resolve(); });
-      this.socket.on('error', (e) => { clearTimeout(timeout); this.connected = false; reject(e); });
-      this.socket.on('close', () => { this.connected = false; });
-    });
+    this.disconnect();
+    this.stream = new RequestStream(this.endpoint, data => {
+      if (data.length < 4) return undefined;
+      const length = data.readUInt32LE();
+      if (length < 5 || length > 650000) throw new Error('Invalid PINE response length');
+      return length;
+    }, 650000, 5000);
+    try { await this.stream.open(); }
+    catch (error) { throw new Error(endpointName(this.endpoint) + ': ' + error); }
   }
+  isConnected() { return this.stream?.connected ?? false; }
+  disconnect() { this.stream?.close(); }
 
-  isConnected(): boolean { return this.connected; }
-  disconnect(): void { this.socket?.destroy(); this.socket = null; this.connected = false; }
-
-  /**
-   * Send a raw Pine command and receive the full response.
-   * Uses a queue to ensure commands are serialized (no interleaving).
-   *
-   * Response format from PCSX2:
-   *   [4 bytes LE: total size] [1 byte: 0x00=OK or 0xFF=FAIL] [payload...]
-   *
-   * Returns the response AFTER the size header (i.e., starting with result byte).
-   */
-  private sendCommand(payload: Buffer): Promise<Buffer> {
-    // Chain onto the queue so commands are strictly sequential
-    const task = this.commandQueue.then(() => this._sendCommandRaw(payload));
-    // Update the queue head (swallow errors so queue doesn't permanently break)
-    this.commandQueue = task.catch(() => {});
-    return task;
-  }
-
-  private _sendCommandRaw(payload: Buffer): Promise<Buffer> {
-    if (!this.socket || !this.connected) throw new Error('Pine not connected');
-    return new Promise((resolve, reject) => {
-      // Build packet: [4-byte LE size] [payload]
-      // Size field = payload.length + 4 (size includes itself)
-      const sizeBuf = Buffer.alloc(4);
-      sizeBuf.writeUInt32LE(payload.length + 4);
-      const packet = Buffer.concat([sizeBuf, payload]);
-
-      const timeout = setTimeout(() => {
-        this.socket?.off('data', handler);
-        reject(new Error('Pine response timeout'));
-      }, 5000);
-
-      // Accumulate data — response may arrive in multiple TCP segments
-      let accumulated = Buffer.alloc(0);
-      const handler = (data: Buffer) => {
-        accumulated = Buffer.concat([accumulated, data]);
-
-        // Need at least 4 bytes to read the response size
-        if (accumulated.length < 4) return;
-
-        const expectedSize = accumulated.readUInt32LE(0);
-        if (expectedSize < 5 || expectedSize > 650000) {
-          clearTimeout(timeout);
-          this.socket?.off('data', handler);
-          reject(new Error(`Pine: invalid response size ${expectedSize}`));
-          return;
-        }
-
-        // Wait until we have the full response
-        if (accumulated.length < expectedSize) return;
-
-        clearTimeout(timeout);
-        this.socket?.off('data', handler);
-
-        // Response payload starts after the 4-byte size header
-        const responsePayload = accumulated.subarray(4, expectedSize);
-
-        // First byte of payload is the result code
-        const retCode = responsePayload[0];
-        if (retCode !== 0) {
-          reject(new Error(`Pine error code: 0x${retCode.toString(16).toUpperCase()} (command: 0x${payload[0].toString(16)})`));
-          return;
-        }
-
-        resolve(responsePayload);
-      };
-
-      this.socket!.on('data', handler);
-      this.socket!.write(packet);
-    });
+  private async sendCommand(payload: Buffer): Promise<Buffer> {
+    if (!this.stream) throw new Error('PINE disconnected');
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length + 4);
+    const op = payload[0];
+    const mutation = (op >= PineCmd.MsgWrite8 && op <= PineCmd.MsgWrite64) ||
+      op === PineCmd.MsgSaveState || op === PineCmd.MsgLoadState;
+    const reply = await this.stream.request(Buffer.concat([header,payload]), frame => {
+      const data = frame.subarray(4);
+      if (data[0] === 0xff && data.length === 1) return data;
+      if (data[0] !== 0) throw new Error('Invalid PINE result code');
+      if (mutation || op <= PineCmd.MsgRead64 || op === PineCmd.MsgStatus) {
+        const size = mutation ? 0 : op === PineCmd.MsgStatus ? 4 : 2 ** op;
+        if (data.length !== 1 + size) throw new Error('Invalid PINE payload length');
+        if (op === PineCmd.MsgStatus && data.readUInt32LE(1) > EmuStatus.Shutdown)
+          throw new Error('Invalid PINE VM state');
+      } else if (data.length < 6 || data.readUInt32LE(1) !== data.length - 5 || data.at(-1) !== 0) {
+        throw new Error('Invalid PINE string reply');
+      }
+      return data;
+    }, mutation ? 'PINE command ' + op : undefined);
+    if (reply[0] !== 0) throw new Error('PINE command rejected: ' + reply[0]);
+    return reply;
   }
 
   // ============================================================
@@ -217,13 +165,7 @@ export class PineClient {
   private async getString(cmd: PineCmd): Promise<string> {
     const buf = Buffer.alloc(1); buf[0] = cmd;
     const r = await this.sendCommand(buf);
-    // r[0] = result code (already validated as 0x00 by sendCommand)
-    // r[1..4] = string length (uint32 LE, includes null terminator)
-    // r[5..] = string data
-    if (r.length < 5) return '';
-    const strLen = r.readUInt32LE(1);
-    if (strLen <= 0 || r.length < 5 + strLen) return '';
-    return r.subarray(5, 5 + strLen).toString('utf8').replace(/\0/g, '');
+    return r.subarray(5, -1).toString('utf8');
   }
 
   async getTitle(): Promise<string> { return this.getString(PineCmd.MsgTitle); }
